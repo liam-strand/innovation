@@ -2,7 +2,7 @@
 
 use crate::event::Do;
 use crate::state::Card;
-use crate::types::{Color, Player, Splay};
+use crate::types::{Color, Icon, Player, Special, Splay};
 
 /// A choice a player has to make.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,6 +11,10 @@ pub struct Decision {
     pub purpose: Purpose,
     /// Never empty.
     pub options: Vec<Opt>,
+    /// Whether this only settles the order in which some cards are handled, and
+    /// makes no difference. [`crate::Game::play`] doesn't bother players with
+    /// it, but a log can have any order.
+    pub any_order: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +27,17 @@ pub enum Purpose {
     Card(Do),
     /// Which color to splay this way.
     Splay(Splay),
+    /// Whether to do what the card says they may do.
+    May,
+    /// Which value of card.
+    Value,
+    /// Which of the numbered alternatives on the card, counting from 1.
+    Alternative,
+    Color,
+    Player,
+    Icon,
+    /// Which special achievement to junk, or to make available if it's junked.
+    Special,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +59,12 @@ pub enum Choice {
     /// This card: to meld as an action, or for whatever the effect is about.
     Card(Card),
     Color(Color),
+    /// A value, or the number of an alternative.
+    Number(u8),
+    Player(Player),
+    Icon(Icon),
+    Special(Special),
+    Yes,
     /// Don't do it, or stop doing it.
     Decline,
 }
@@ -65,7 +86,7 @@ impl Choice {
     pub fn card(self) -> Option<Card> {
         match self {
             Choice::Dogma(card) | Choice::Achieve(card) | Choice::Card(card) => Some(card),
-            Choice::Draw | Choice::Color(_) | Choice::Decline => None,
+            _ => None,
         }
     }
 }

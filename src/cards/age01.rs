@@ -31,7 +31,7 @@ pub static CARDS: [CardDef; 15] = [
         featured: Authority,
         effects: &[Normal(|fx| {
             loop {
-                let card = fx.draw_and_reveal(1)?;
+                let card = fx.draw_and(Reveal, 1)?;
                 if !fx.def(card)?.has(Authority) {
                     return Ok(());
                 }
@@ -254,7 +254,7 @@ pub static CARDS: [CardDef; 15] = [
         icons: [None, Some(Authority), Some(Authority), Some(Authority)],
         featured: Authority,
         effects: &[Normal(|fx| {
-            let card = fx.draw_and_reveal(1)?;
+            let card = fx.draw_and(Reveal, 1)?;
             if fx.me().colors().contains(&fx.def(card)?.color) {
                 fx.put(Meld, card)?;
                 fx.draw(1)?;

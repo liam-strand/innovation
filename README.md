@@ -5,8 +5,8 @@ for writing games down.
 
 So far it knows the four actions, sharing, demands, achievements and hidden
 information for 2 or 3 players with the base set. All 115 cards can be drawn,
-melded, scored and so on, but only the 15 age 1 cards can be used for a Dogma
-action yet.
+melded, scored and so on. The effects of those above age 1 are still being
+added, so not all of them can be used for a Dogma action yet.
 
 ## Trying it
 
@@ -16,6 +16,7 @@ cargo run -- replay game.txt                  # check it and show the end
 cargo run -- replay game.txt --at 6.p1 --as p2   # what p2 knew at that point
 cargo run -- redact game.txt --as p1          # the log p1 could have written
 cargo test
+SEEDS=1000..2000 cargo test --test play       # more random games than usual
 ```
 
 The notation is defined in [`innovation-notation.ebnf`](innovation-notation.ebnf),
@@ -62,7 +63,7 @@ Normal(|fx| {
 ### Adding a card
 
 Replace its `Todo` or `TodoDemand` in `src/cards/age??.rs`, then add a test to
-`tests/cards.rs`, worked out from the printed card rather than from what the
+`tests/cards/age??.rs`, worked out from the printed card rather than from what the
 engine does.
 
 `download_cards.py` and `download_metadata.py` fetch card images and texts from

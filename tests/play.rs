@@ -6,6 +6,17 @@ use innovation::replay::replay;
 use innovation::state::Zone;
 use innovation::{Color, Game, Player, Viewer};
 use std::collections::HashSet;
+use std::ops::Range;
+
+/// Which games to play. For a longer test, set `SEEDS`, for example to
+/// `1000..2000`.
+fn seeds() -> Range<u64> {
+    let Ok(text) = std::env::var("SEEDS") else {
+        return 0..150;
+    };
+    let (first, end) = text.split_once("..").expect("SEEDS is like 0..150");
+    first.parse().unwrap()..end.parse().unwrap()
+}
 
 fn viewers(players: u8) -> Vec<Viewer> {
     let seats = (1..=players).map(|s| Viewer::Seat(Player::from_seat(s).unwrap()));
@@ -58,12 +69,12 @@ fn check_game(players: u8, seed: u64) {
 
 #[test]
 fn two_player_games_replay_from_every_side() {
-    (0..150).for_each(|seed| check_game(2, seed));
+    seeds().for_each(|seed| check_game(2, seed));
 }
 
 #[test]
 fn three_player_games_replay_from_every_side() {
-    (0..150).for_each(|seed| check_game(3, seed));
+    seeds().for_each(|seed| check_game(3, seed));
 }
 
 #[test]

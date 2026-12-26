@@ -1,6 +1,6 @@
 //! The rules around the cards: setup, turns, dogma actions and winning.
 
-use crate::cards::MAX_AGE;
+use crate::cards::{MAX_AGE, Run};
 use crate::decision::{Choice, Opt, Purpose};
 use crate::event::{Do, Event, Step};
 use crate::fx::{Fact, Flow, Fx, Stop};
@@ -106,7 +106,7 @@ fn take_action(fx: &mut Fx) -> Flow {
         }));
     }
     fx.state.actions_left -= 1;
-    if fx.state.actions_left == 0 {
+    if fx.state.actions_left == 0 || fx.state.has_lost(me) {
         next_turn(&mut fx.state);
     }
     Ok(())
@@ -142,26 +142,34 @@ fn dogma(fx: &mut Fx, card: Card) -> Flow {
     let (sharing, vulnerable): (Vec<_>, Vec<_>) =
         fx.state.others(me).partition(|&p| icons(p) >= mine);
 
-    fx.emit(Event::Dogma(id))?;
-    fx.demand_transferred = false;
-    let mut shared = false;
-    for (number, effect) in (1..).zip(def.effects) {
-        let run = effect.run().expect("only playable cards are offered");
-        if effect.is_demand() {
-            for &p in &vulnerable {
-                fx.step(p, Step::Demand(number), run)?;
+    // Carries out one effect. Says whether it changed anything.
+    let run = |fx: &mut Fx, player, step, run: Run| {
+        let before = fx.events.len();
+        // Someone who loses stops there, but the others carry on.
+        fx.catch(Stop::Lost, |fx| fx.step(player, step, run))?;
+        Ok(fx.events[before..].iter().any(Event::is_change))
+    };
+    fx.catch(Stop::DogmaComplete, |fx| {
+        fx.begin_dogma(id)?;
+        let mut shared = false;
+        for (number, effect) in (1..).zip(def.effects) {
+            let body = effect.run().expect("only playable cards are offered");
+            if effect.is_demand() {
+                for &p in &vulnerable {
+                    run(fx, p, Step::Demand(number), body)?;
+                }
+            } else {
+                for &p in &sharing {
+                    shared |= run(fx, p, Step::Normal(number), body)?;
+                }
+                run(fx, me, Step::Normal(number), body)?;
             }
-        } else {
-            for &p in &sharing {
-                shared |= fx.step(p, Step::Normal(number), run)?;
-            }
-            fx.step(me, Step::Normal(number), run)?;
         }
-    }
-    if shared {
-        fx.step(me, Step::FreeDraw, draw_action)?;
-    }
-    fx.emit(Event::DogmaEnd)
+        if shared && !fx.state.has_lost(me) {
+            run(fx, me, Step::FreeDraw, draw_action)?;
+        }
+        fx.close()
+    })
 }
 
 /// Rulebook p 16. The player whose turn it is comes last.
@@ -174,9 +182,7 @@ fn claim_specials(fx: &mut Fx) -> Flow {
         let mut order = fx.state.others(turn).chain([turn]);
         match order.find(|&p| earns(&fx.state, p, special)) {
             Some(p) if p == turn => fx.claim(special)?,
-            Some(p) => {
-                fx.step(p, Step::Aside, |fx| fx.claim(special))?;
-            }
+            Some(p) => fx.step(p, Step::Aside, |fx| fx.claim(special))?,
             None => {}
         }
     }
@@ -238,12 +244,5 @@ pub(crate) fn concede(state: &mut State, player: Player) -> Option<GameOver> {
         next_turn(state);
     }
     state.eliminate(player);
-    let mut left = state.players();
-    match (left.next(), left.next()) {
-        (winner, None) => Some(GameOver {
-            winner,
-            reason: Reason::Elimination,
-        }),
-        _ => None,
-    }
+    state.last_one_left()
 }

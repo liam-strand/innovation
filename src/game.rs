@@ -101,6 +101,11 @@ impl Game {
 
     pub fn play(&self, choice: Choice) -> Result<Game, IllegalMove> {
         let mut game = self.answer(choice)?;
+        while let Some(decision) = game.decision()
+            && decision.any_order
+        {
+            game = game.answer(decision.options[0].choice)?;
+        }
         if game.now.stop.is_none() {
             game.next_action();
         }
