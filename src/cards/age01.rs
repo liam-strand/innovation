@@ -13,7 +13,7 @@ pub static CARDS: [CardDef; 15] = [
         effects: &[
             Demand(|fx| {
                 fx.draw(1)?;
-                fx.must(Transfer(fx.demander().hand()), fx.hand().highest())?;
+                fx.must(Transfer(fx.demander().to_hand()), fx.hand().highest())?;
                 Ok(())
             }),
             Normal(|fx| {
@@ -48,7 +48,7 @@ pub static CARDS: [CardDef; 15] = [
         featured: Authority,
         effects: &[
             Demand(|fx| {
-                let to = Transfer(fx.demander().score());
+                let to = Transfer(fx.demander().to_score());
                 while fx.must(to, fx.hand().with(Prosperity))?.is_some() {
                     fx.draw(1)?;
                 }
@@ -223,8 +223,8 @@ pub static CARDS: [CardDef; 15] = [
         featured: Prosperity,
         effects: &[Demand(|fx| {
             if fx.me().icons(Authority) >= 4 {
-                let to = Transfer(fx.demander().board());
-                if fx.must(to, fx.top_cards().with(Authority))?.is_some() {
+                let to = Transfer(fx.demander().to_board());
+                if fx.must(to, fx.me().top_cards().with(Authority))?.is_some() {
                     fx.draw(1)?;
                 }
             }

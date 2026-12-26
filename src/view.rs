@@ -3,15 +3,19 @@
 //! This is all a bot ever gets. Face-down cards appear only as their age,
 //! unless the player has seen the front and still knows where it went.
 
-use crate::cards::{CardId, Color, Icon, MAX_AGE};
-use crate::fx::{Choice, Purpose};
+use crate::cards::{CardId, MAX_AGE};
+use crate::decision::{Choice, Purpose};
 use crate::game::Game;
-use crate::state::{Card, Player, Special, SpecialPlace, Splay, Viewer, Zone};
+use crate::state::{Card, SpecialPlace, Zone};
+use crate::types::{Color, Icon, Player, Special, Splay, Viewer};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub viewer: Viewer,
     pub round: u32,
+    /// Who took the first turn. Each round starts with them.
+    pub first: Player,
+    /// Whose turn it is.
     pub turn: Player,
     pub actions_left: u8,
     /// In seat order.
@@ -22,6 +26,7 @@ pub struct View {
     pub available: Vec<u8>,
     pub available_specials: Vec<Special>,
     pub junk: Vec<Front>,
+    pub junked_specials: Vec<Special>,
     /// The player who has to choose next.
     pub to_choose: Option<Player>,
     /// What there is to choose from, if it's up to the viewer.
@@ -42,7 +47,7 @@ pub struct PlayerView {
     pub specials: Vec<Special>,
     pub board: Vec<PileView>,
     /// How many of each icon are visible, in the order of [`Icon::ALL`].
-    pub icons: [usize; 7],
+    pub icons: [usize; Icon::ALL.len()],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +122,7 @@ impl Game {
             color,
             splay: state.splay(player, color),
             cards: (state.cards(Zone::Pile(player, color)))
-                .map(|c| state.identity(c).expect("board cards are known"))
+                .map(|c| state.board_identity(c))
                 .collect(),
         };
         let player = |player: Player| PlayerView {
@@ -131,29 +136,24 @@ impl Game {
             board: (state.colors(player).into_iter())
                 .map(|c| pile(player, c))
                 .collect(),
-            icons: Icon::ALL.map(|i| state.icons(player, i)),
+            icons: state.icon_counts(player),
         };
         let option = |choice: Choice| match choice {
             Choice::Draw => OptionView::Draw,
-            Choice::Dogma(card) => {
-                OptionView::Dogma(state.identity(card).expect("board cards are known"))
-            }
+            Choice::Dogma(card) => OptionView::Dogma(state.board_identity(card)),
             Choice::Achieve(card) => OptionView::Achieve(card.age()),
             Choice::Card(card) => OptionView::Card(front(card)),
             Choice::Color(color) => OptionView::Color(color),
             Choice::Decline => OptionView::Decline,
         };
         let decision = self.decision();
-        let mine = decision.filter(|d| match viewer {
-            Viewer::Full => true,
-            Viewer::Seat(p) => p == d.player,
-            Viewer::Public => false,
-        });
+        let mine = decision.filter(|d| viewer.includes(d.player));
         View {
             viewer,
-            round: state.round,
-            turn: state.turn,
-            actions_left: state.actions_left,
+            round: state.round(),
+            first: state.first,
+            turn: state.turn(),
+            actions_left: state.actions_left(),
             players: (0..state.player_count())
                 .map(|i| player(Player(i)))
                 .collect(),
@@ -161,22 +161,12 @@ impl Game {
             available: ages(Zone::Available),
             available_specials: specials(SpecialPlace::Available),
             junk: fronts(Zone::Junk),
+            junked_specials: specials(SpecialPlace::Junked),
             to_choose: decision.map(|d| d.player),
             decision: mine.map(|d| DecisionView {
                 purpose: d.purpose,
                 options: d.options.iter().map(|o| option(o.choice)).collect(),
             }),
-        }
-    }
-
-    /// Plays the option with this index in the player's view.
-    pub fn play_option(&self, index: usize) -> Result<Game, crate::game::IllegalMove> {
-        let option = self.decision().and_then(|d| d.options.get(index));
-        match option {
-            Some(option) => self.play(option.choice),
-            None => Err(crate::game::IllegalMove(format!(
-                "there is no option {index}"
-            ))),
         }
     }
 }

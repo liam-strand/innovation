@@ -1,8 +1,28 @@
 //! What happened, step by step. Events are what a log records.
 
-use crate::cards::{CardId, Color};
-use crate::fx::Do;
-use crate::state::{Card, Player, Seen, Special, Splay, Zone};
+use crate::cards::CardId;
+use crate::state::{Card, Seen, Zone};
+use crate::types::{Color, Player, Special, Splay};
+
+/// What to do with a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Do {
+    Meld,
+    Tuck,
+    Score,
+    Return,
+    Junk,
+    Achieve,
+    Transfer(Place),
+}
+
+/// Where a card can be transferred to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Hand(Player),
+    Score(Player),
+    Board(Player),
+}
 
 /// A card as it was when something happened to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

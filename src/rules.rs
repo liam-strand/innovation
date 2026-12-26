@@ -1,9 +1,11 @@
 //! The rules around the cards: setup, turns, dogma actions and winning.
 
-use crate::cards::{CardId, Icon, MAX_AGE};
-use crate::event::{Event, Step};
-use crate::fx::{Choice, Do, Flow, Fx, Opt, Purpose, Stop};
-use crate::state::{Card, End, Player, Special, SpecialPlace, Splay, State, Zone};
+use crate::cards::MAX_AGE;
+use crate::decision::{Choice, Opt, Purpose};
+use crate::event::{Do, Event, Step};
+use crate::fx::{Fact, Flow, Fx, Stop};
+use crate::state::{Card, End, SpecialPlace, State, Zone};
+use crate::types::{Color, GameOver, Icon, Player, Reason, Special, Splay};
 
 /// One action, from the state it starts in and the answers given so far.
 /// Running it again always gives the same outcome.
@@ -21,38 +23,12 @@ pub(crate) enum ActionKind {
     Turn,
 }
 
-/// Something a log tells us about a card's front.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Fact {
-    /// We learn it once this many events have happened in the action.
-    pub at: usize,
-    pub card: Card,
-    /// `None` means we lost track of which card it is.
-    pub id: Option<CardId>,
-}
-
 #[derive(Clone)]
 pub(crate) struct Outcome {
     pub state: State,
     pub events: Vec<Event>,
     /// `None` if the action was completed.
     pub stop: Option<Stop>,
-}
-
-/// How the game ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GameOver {
-    /// Empty if the game is a draw.
-    pub winner: Option<Player>,
-    pub reason: Reason,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
-    Achievements,
-    Score,
-    Effect,
-    Elimination,
 }
 
 impl Action {
@@ -66,7 +42,7 @@ impl Action {
     }
 
     pub fn run(&self) -> Outcome {
-        let mut fx = Fx::new(self);
+        let mut fx = Fx::new(self.start, &self.answers, &self.facts);
         let result = fx.learn().and_then(|()| match self.kind {
             ActionKind::Setup => setup(&mut fx),
             ActionKind::Turn => take_action(&mut fx),
@@ -124,10 +100,9 @@ fn take_action(fx: &mut Fx) -> Flow {
     }
     claim_specials(fx)?;
     if let Some(winner) = achievement_winner(&fx.state) {
-        let reason = Reason::Achievements;
         return Err(Stop::Over(GameOver {
             winner: Some(winner),
-            reason,
+            reason: Reason::Achievements,
         }));
     }
     fx.state.actions_left -= 1;
@@ -139,15 +114,16 @@ fn take_action(fx: &mut Fx) -> Flow {
 
 fn action_options(state: &State) -> Vec<Opt> {
     let me = state.turn;
-    let mut options = vec![Choice::Draw];
-    options.extend(state.cards(me.hand()).map(Choice::Card));
-    let can_achieve =
-        |c: &Card| state.score(me) >= 5 * c.age() as u32 && state.highest_top(me) >= c.age();
+    let highest = (state.score(me) / 5).min(state.highest_top(me) as u32);
+    let achievable = |c: &Card| c.age() as u32 <= highest;
+    let playable = |&c: &Card| state.board_identity(c).def().is_playable();
     let available = state.cards(Zone::Available);
-    options.extend(available.filter(can_achieve).map(Choice::Achieve));
-    let playable = |c: &Card| state.identity(*c).is_some_and(|id| id.def().is_playable());
-    options.extend(state.tops(me).filter(playable).map(Choice::Dogma));
-    options.into_iter().map(Opt::sure).collect()
+    std::iter::once(Choice::Draw)
+        .chain(state.cards(me.hand()).map(Choice::Card))
+        .chain(available.filter(achievable).map(Choice::Achieve))
+        .chain(state.tops(me).filter(playable).map(Choice::Dogma))
+        .map(Opt::sure)
+        .collect()
 }
 
 fn draw_action(fx: &mut Fx) -> Flow {
@@ -158,8 +134,8 @@ fn draw_action(fx: &mut Fx) -> Flow {
 /// Rulebook p 10.
 fn dogma(fx: &mut Fx, card: Card) -> Flow {
     let me = fx.me;
-    let def = fx.def(card)?;
-    let id = fx.state.identity(card).expect("just looked at it");
+    let id = fx.state.board_identity(card);
+    let def = id.def();
     // Who shares and who is vulnerable is settled before anything happens.
     let icons = |p| fx.state.icons(p, def.featured);
     let mine = icons(me);
@@ -173,15 +149,11 @@ fn dogma(fx: &mut Fx, card: Card) -> Flow {
         let run = effect.run().expect("only playable cards are offered");
         if effect.is_demand() {
             for &p in &vulnerable {
-                fx.demander = Some(me);
                 fx.step(p, Step::Demand(number), run)?;
-                fx.demander = None;
             }
         } else {
             for &p in &sharing {
-                fx.changed = false;
-                fx.step(p, Step::Normal(number), run)?;
-                shared |= fx.changed;
+                shared |= fx.step(p, Step::Normal(number), run)?;
             }
             fx.step(me, Step::Normal(number), run)?;
         }
@@ -202,7 +174,9 @@ fn claim_specials(fx: &mut Fx) -> Flow {
         let mut order = fx.state.others(turn).chain([turn]);
         match order.find(|&p| earns(&fx.state, p, special)) {
             Some(p) if p == turn => fx.claim(special)?,
-            Some(p) => fx.step(p, Step::Aside, |fx| fx.claim(special))?,
+            Some(p) => {
+                fx.step(p, Step::Aside, |fx| fx.claim(special))?;
+            }
             None => {}
         }
     }
@@ -212,18 +186,18 @@ fn claim_specials(fx: &mut Fx) -> Flow {
 fn earns(state: &State, p: Player, special: Special) -> bool {
     match special {
         Special::Monument => {
-            let demands = |c: &Card| state.identity(*c).is_some_and(|id| id.def().has_demand());
+            let demands = |&c: &Card| state.board_identity(c).def().has_demand();
             state.tops(p).filter(demands).count() >= 4
         }
-        Special::Empire => (Icon::ALL.iter())
-            .filter(|&&i| i != Icon::Avatar)
-            .all(|&i| state.icons(p, i) >= 3),
+        Special::Empire => {
+            let counts = state.icon_counts(p);
+            let mut needed = Icon::ALL.into_iter().filter(|&i| i != Icon::Avatar);
+            needed.all(|i| counts[i as usize] >= 3)
+        }
         Special::World => state.icons(p, Icon::Efficiency) >= 12,
-        Special::Wonder => crate::cards::Color::ALL.iter().all(|&c| {
-            matches!(
-                state.splay(p, c),
-                Some(Splay::Right | Splay::Up | Splay::Aslant)
-            )
+        Special::Wonder => Color::ALL.into_iter().all(|c| {
+            let splay = state.splay(p, c);
+            splay.is_some_and(|s| s != Splay::Left)
         }),
         Special::Universe => state.tops(p).filter(|c| c.age() >= 8).count() == 5,
     }
@@ -271,20 +245,5 @@ pub(crate) fn concede(state: &mut State, player: Player) -> Option<GameOver> {
             reason: Reason::Elimination,
         }),
         _ => None,
-    }
-}
-
-impl GameOver {
-    /// Someone had to draw a card above age 11. The highest score wins, then
-    /// the most achievements.
-    pub(crate) fn by_score(state: &State) -> GameOver {
-        let rank = |p: Player| (state.score(p), state.achievements(p));
-        let best = state.players().map(rank).max();
-        let mut leaders = state.players().filter(|&p| Some(rank(p)) == best);
-        let winner = leaders.next().filter(|_| leaders.next().is_none());
-        GameOver {
-            winner,
-            reason: Reason::Score,
-        }
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::game::Game;
 use crate::rng::Rng;
-use crate::state::Viewer;
+use crate::types::Viewer;
 use crate::view::View;
 
 pub trait Bot {
@@ -31,7 +31,7 @@ pub fn play_out(mut game: Game, bots: &mut [Box<dyn Bot>]) -> Game {
     while let Some(decision) = game.decision() {
         let player = decision.player;
         let view = game.view(Viewer::Seat(player));
-        let index = bots[player.seat() as usize - 1].choose(&view);
+        let index = bots[player.index()].choose(&view);
         game = game
             .play_option(index)
             .expect("bots choose a listed option");

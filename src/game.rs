@@ -1,10 +1,12 @@
 //! A game in progress, one decision at a time.
 
+use crate::decision::{Choice, Decision};
 use crate::event::Event;
-use crate::fx::{Choice, Decision, Stop};
+use crate::fx::{Fact, Stop};
 use crate::rng::Rng;
-use crate::rules::{Action, ActionKind, Fact, GameOver, Outcome, Reason, concede};
-use crate::state::{MAX_PLAYERS, Player, State, Viewer};
+use crate::rules::{Action, ActionKind, Outcome, concede};
+use crate::state::State;
+use crate::types::{GameOver, Player, Viewer};
 use std::sync::Arc;
 
 /// A game at some point in time. Playing gives a new game and leaves the old
@@ -26,13 +28,13 @@ struct Past {
     what: Happened,
 }
 
-/// A finished part of the game.
+/// A part of the game.
+#[derive(Clone, Debug)]
 pub enum Happened {
     Setup(Vec<Event>),
     Action {
         round: u32,
         player: Player,
-        /// Without any, the player tried to draw above age 11.
         events: Vec<Event>,
     },
     Concession(Player),
@@ -54,14 +56,8 @@ impl Game {
     /// Shuffles and deals. The same seed always gives the same deal. Panics
     /// unless there are 2 or 3 players.
     pub fn new(players: u8, seed: u64) -> Game {
-        assert!(
-            (2..=MAX_PLAYERS as u8).contains(&players),
-            "only 2 or 3 players are supported"
-        );
-        Game::begin(
-            State::shuffled(players, &mut Rng::new(seed)),
-            ActionKind::Setup,
-        )
+        let start = State::shuffled(players, &mut Rng::new(seed));
+        Game::begin(start, ActionKind::Setup)
     }
 
     pub(crate) fn begin(start: State, kind: ActionKind) -> Game {
@@ -104,12 +100,19 @@ impl Game {
     }
 
     pub fn play(&self, choice: Choice) -> Result<Game, IllegalMove> {
-        let mut game = self.clone();
-        game.answer(choice)?;
+        let mut game = self.answer(choice)?;
         if game.now.stop.is_none() {
             game.next_action();
         }
         Ok(game)
+    }
+
+    /// Plays the option with this index, in the order of the decision's list.
+    pub fn play_option(&self, index: usize) -> Result<Game, IllegalMove> {
+        match self.decision().and_then(|d| d.options.get(index)) {
+            Some(option) => self.play(option.choice),
+            None => Err(IllegalMove(format!("there is no option {index}"))),
+        }
     }
 
     /// A player gives up. If there are at least two others, they play on.
@@ -143,28 +146,23 @@ impl Game {
 
     /// Everything that happened, oldest first. An action that isn't finished
     /// is missing its end.
-    pub fn with_history<T>(&self, mut read: impl FnMut(&Happened) -> T) -> Vec<T> {
-        let mut past = Vec::new();
-        let mut next = &self.past;
-        while let Some(node) = next {
-            past.push(&node.what);
-            next = &node.before;
+    pub fn history(&self) -> Vec<Happened> {
+        let past = std::iter::successors(self.past.as_ref(), |p| p.before.as_ref());
+        let mut history: Vec<Happened> = past.map(|p| p.what.clone()).collect();
+        history.reverse();
+        if !self.events().is_empty() {
+            history.push(self.happened(self.events().to_vec()));
         }
-        let mut seen: Vec<T> = past.into_iter().rev().map(&mut read).collect();
-        let failed_draw = self.result().is_some_and(|r| r.reason == Reason::Score);
-        if !self.events().is_empty() || failed_draw {
-            seen.push(read(&self.current()));
-        }
-        seen
+        history
     }
 
-    fn current(&self) -> Happened {
-        let events = self.now.events.clone();
+    /// The current action, given its events.
+    fn happened(&self, events: Vec<Event>) -> Happened {
         match self.action.kind {
             ActionKind::Setup => Happened::Setup(events),
             ActionKind::Turn => Happened::Action {
-                round: self.action.start.round,
-                player: self.action.start.turn,
+                round: self.action.start.round(),
+                player: self.action.start.turn(),
                 events,
             },
         }
@@ -189,30 +187,39 @@ impl Game {
     }
 
     /// Makes a choice, but doesn't go on to the next action.
-    pub(crate) fn answer(&mut self, choice: Choice) -> Result<(), IllegalMove> {
+    pub(crate) fn answer(&self, choice: Choice) -> Result<Game, IllegalMove> {
         if self.decision().is_none() {
             return Err(IllegalMove("there is nothing to choose".into()));
         }
-        self.action.answers.push(choice);
-        self.rerun()
+        let mut action = self.action.clone();
+        action.answers.push(choice);
+        self.with_action(action)
     }
 
-    pub(crate) fn learn(&mut self, fact: Fact) -> Result<(), IllegalMove> {
-        self.action.facts.push(fact);
-        self.rerun()
+    pub(crate) fn learn(&self, fact: Fact) -> Result<Game, IllegalMove> {
+        let mut action = self.action.clone();
+        action.facts.push(fact);
+        self.with_action(action)
     }
 
-    fn rerun(&mut self) -> Result<(), IllegalMove> {
-        self.now = self.action.run();
-        match &self.now.stop {
-            Some(Stop::Illegal(why)) => Err(IllegalMove(why.clone())),
-            _ => Ok(()),
+    /// The same game, but with this as the current action.
+    fn with_action(&self, action: Action) -> Result<Game, IllegalMove> {
+        let now = action.run();
+        if let Some(Stop::Illegal(why)) = now.stop {
+            return Err(IllegalMove(why));
         }
+        Ok(Game {
+            start: self.start.clone(),
+            past: self.past.clone(),
+            action,
+            now,
+        })
     }
 
     pub(crate) fn next_action(&mut self) {
         debug_assert!(self.now.stop.is_none());
-        self.remember(self.current());
+        let events = std::mem::take(&mut self.now.events);
+        self.remember(self.happened(events));
         self.action = Action::new(self.now.state, ActionKind::Turn);
         self.now = self.action.run();
     }

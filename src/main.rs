@@ -1,11 +1,8 @@
 //! The command line tool.
 
 use clap::{Parser, Subcommand};
-use innovation::game::Game;
 use innovation::replay::{Replay, replay};
-use innovation::state::{Player, Viewer};
-use innovation::{bot, notation};
-use std::io::Read;
+use innovation::{Game, Viewer, bot, notation};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -29,14 +26,14 @@ enum Command {
         #[arg(long)]
         at: Option<String>,
         /// Whose knowledge to show: full, public, p1, ...
-        #[arg(long = "as", value_parser = viewer, default_value = "full")]
+        #[arg(long = "as", default_value = "full")]
         viewer: Viewer,
     },
     /// Rewrite a game as somebody else would have written it down
     Redact {
         file: PathBuf,
         /// Whose knowledge to keep: full, public, p1, ...
-        #[arg(long = "as", value_parser = viewer)]
+        #[arg(long = "as")]
         viewer: Viewer,
     },
     /// Play a game between random bots and print it
@@ -46,22 +43,9 @@ enum Command {
         #[arg(long, default_value_t = 1)]
         seed: u64,
         /// Whose knowledge to write down: full, public, p1, ...
-        #[arg(long = "as", value_parser = viewer, default_value = "full")]
+        #[arg(long = "as", default_value = "full")]
         viewer: Viewer,
     },
-}
-
-fn viewer(name: &str) -> Result<Viewer, String> {
-    match name {
-        "full" => return Ok(Viewer::Full),
-        "public" => return Ok(Viewer::Public),
-        _ => {}
-    }
-    let seat = name.strip_prefix('p').and_then(|n| n.parse().ok());
-    let player = seat.and_then(Player::from_seat);
-    player
-        .map(Viewer::Seat)
-        .ok_or("expected full, public or a player such as p1".into())
 }
 
 fn main() -> ExitCode {
@@ -122,15 +106,11 @@ fn run(command: Command) -> Result<String, String> {
 }
 
 fn read(file: &Path) -> Result<String, String> {
-    let mut text = String::new();
-    let result = match file.to_str() {
-        Some("-") => std::io::stdin().read_to_string(&mut text),
-        _ => std::fs::File::open(file).and_then(|mut f| f.read_to_string(&mut text)),
+    let text = match file.to_str() {
+        Some("-") => std::io::read_to_string(std::io::stdin()),
+        _ => std::fs::read_to_string(file),
     };
-    match result {
-        Ok(_) => Ok(text),
-        Err(e) => Err(format!("{}: {e}", file.display())),
-    }
+    text.map_err(|e| format!("{}: {e}", file.display()))
 }
 
 fn load(file: &Path) -> Result<Replay, String> {

@@ -6,46 +6,18 @@
 //!
 //! The whole state is a flat block of bytes, so copying a game is cheap.
 
-use crate::cards::{COUNT, CardId, Color, Icon, MAX_AGE};
+use crate::cards::{COUNT, CardId, MAX_AGE};
 use crate::rng::Rng;
+use crate::types::{Color, Icon, MAX_PLAYERS, PLAYER_COUNTS, Player, Special, Splay, Viewer};
 use std::fmt;
 
-pub const MAX_PLAYERS: usize = 3;
-
-/// A seat at the table. `Player(0)` is p1.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Player(pub(crate) u8);
-
 impl Player {
-    pub fn from_seat(seat: u8) -> Option<Player> {
-        (1..=MAX_PLAYERS as u8)
-            .contains(&seat)
-            .then(|| Player(seat - 1))
-    }
-
-    /// The seat number, starting from 1.
-    pub fn seat(self) -> u8 {
-        self.0 + 1
-    }
-
     pub(crate) fn hand(self) -> Zone {
         Zone::Hand(self)
     }
 
     pub(crate) fn score(self) -> Zone {
         Zone::Score(self)
-    }
-}
-
-impl fmt::Display for Player {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "p{}", self.seat())
-    }
-}
-
-impl fmt::Debug for Player {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{self}")
     }
 }
 
@@ -85,8 +57,9 @@ const PLAYER_ZONES: usize = 8;
 const ZONES: usize = SHARED_ZONES + PLAYER_ZONES * MAX_PLAYERS;
 
 impl Zone {
+    /// Where the zone is in the arrays of [`Zones`].
     fn index(self) -> usize {
-        let of = |p: Player, i: usize| SHARED_ZONES + PLAYER_ZONES * p.0 as usize + i;
+        let of = |p: Player, i: usize| SHARED_ZONES + PLAYER_ZONES * p.index() + i;
         match self {
             Zone::Deck(age) => age as usize - 1,
             Zone::Available => MAX_AGE as usize,
@@ -95,25 +68,6 @@ impl Zone {
             Zone::Score(p) => of(p, 1),
             Zone::Achievements(p) => of(p, 2),
             Zone::Pile(p, color) => of(p, 3 + color as usize),
-        }
-    }
-
-    fn from_index(i: usize) -> Zone {
-        if i < MAX_AGE as usize {
-            return Zone::Deck(i as u8 + 1);
-        }
-        if i == MAX_AGE as usize {
-            return Zone::Available;
-        }
-        if i == MAX_AGE as usize + 1 {
-            return Zone::Junk;
-        }
-        let p = Player(((i - SHARED_ZONES) / PLAYER_ZONES) as u8);
-        match (i - SHARED_ZONES) % PLAYER_ZONES {
-            0 => Zone::Hand(p),
-            1 => Zone::Score(p),
-            2 => Zone::Achievements(p),
-            c => Zone::Pile(p, Color::ALL[c - 3]),
         }
     }
 
@@ -142,47 +96,6 @@ impl Zone {
 pub enum End {
     Front,
     Back,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Splay {
-    Left,
-    Right,
-    Up,
-    Aslant,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Special {
-    Monument,
-    Empire,
-    World,
-    Wonder,
-    Universe,
-}
-
-impl Special {
-    pub const ALL: [Special; 5] = [
-        Special::Monument,
-        Special::Empire,
-        Special::World,
-        Special::Wonder,
-        Special::Universe,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Special::Monument => "Monument",
-            Special::Empire => "Empire",
-            Special::World => "World",
-            Special::Wonder => "Wonder",
-            Special::Universe => "Universe",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Special> {
-        Special::ALL.into_iter().find(|s| s.name() == name)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,22 +130,12 @@ impl Seen {
     }
 }
 
-/// Whose knowledge a log or a view is limited to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Viewer {
-    /// Everything that any player has seen.
-    Full,
-    Seat(Player),
-    /// Only what everybody at the table has seen.
-    Public,
-}
-
 const NONE: u8 = 0xff;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Zones {
     // Each zone is a doubly linked list threaded through these arrays.
-    zone: [u8; COUNT],
+    zone: [Zone; COUNT],
     next: [u8; COUNT],
     prev: [u8; COUNT],
     first: [u8; ZONES],
@@ -244,7 +147,7 @@ struct Zones {
 pub struct State {
     zones: Zones,
     /// The front of each card, if it is known at all.
-    identity: [u8; COUNT],
+    identity: [Option<CardId>; COUNT],
     /// Who knows the front of each card.
     seen: [Seen; COUNT],
     splay: [[Option<Splay>; 5]; MAX_PLAYERS],
@@ -261,17 +164,20 @@ pub struct State {
 impl State {
     /// All cards in their decks, in no meaningful order and unidentified.
     pub(crate) fn new(players: u8) -> State {
-        assert!((2..=MAX_PLAYERS as u8).contains(&players));
+        assert!(
+            PLAYER_COUNTS.contains(&players),
+            "only 2 or 3 players are supported"
+        );
         let mut state = State {
             zones: Zones {
-                zone: [NONE; COUNT],
+                zone: [Zone::Junk; COUNT],
                 next: [NONE; COUNT],
                 prev: [NONE; COUNT],
                 first: [NONE; ZONES],
                 last: [NONE; ZONES],
                 len: [0; ZONES],
             },
-            identity: [NONE; COUNT],
+            identity: [None; COUNT],
             seen: [Seen::NOBODY; COUNT],
             splay: [[None; 5]; MAX_PLAYERS],
             special: [SpecialPlace::Available; 5],
@@ -328,7 +234,7 @@ impl State {
     }
 
     pub fn has_lost(&self, player: Player) -> bool {
-        self.lost[player.0 as usize]
+        self.lost[player.index()]
     }
 
     /// Everyone else still in the game, clockwise from this player's left.
@@ -336,7 +242,7 @@ impl State {
         let (n, lost) = (self.players, self.lost);
         (1..n)
             .map(move |i| Player((player.0 + i) % n))
-            .filter(move |p| !lost[p.0 as usize])
+            .filter(move |p| !lost[p.index()])
     }
 
     /// Junks everything the player has and takes them out of the game.
@@ -353,7 +259,7 @@ impl State {
                 *place = SpecialPlace::Junked;
             }
         }
-        self.lost[player.0 as usize] = true;
+        self.lost[player.index()] = true;
     }
 
     // ---- Cards ----
@@ -374,16 +280,15 @@ impl State {
     }
 
     pub fn zone_of(&self, card: Card) -> Zone {
-        Zone::from_index(self.zones.zone[card.0 as usize] as usize)
+        self.zones.zone[card.0 as usize]
     }
 
     pub fn identity(&self, card: Card) -> Option<CardId> {
-        let id = self.identity[card.0 as usize];
-        (id != NONE).then_some(CardId(id))
+        self.identity[card.0 as usize]
     }
 
     pub fn find(&self, id: CardId) -> Option<Card> {
-        let at = self.identity.iter().position(|&i| i == id.0);
+        let at = self.identity.iter().position(|&i| i == Some(id));
         at.map(|i| Card(i as u8))
     }
 
@@ -398,7 +303,7 @@ impl State {
 
     pub(crate) fn set_identity(&mut self, card: Card, id: Option<CardId>) {
         debug_assert!(id.is_none_or(|id| id.def().age == card.age()));
-        self.identity[card.0 as usize] = id.map_or(NONE, |id| id.0);
+        self.identity[card.0 as usize] = id;
     }
 
     pub(crate) fn show(&mut self, card: Card, to: Seen) {
@@ -429,10 +334,9 @@ impl State {
         }
         // Someone who can't see which of several lookalikes was moved no
         // longer knows which is which.
-        let mut group = self.lookalikes(card);
-        if !group.is_empty() {
-            group.push(card);
-            for c in group {
+        let alike = self.lookalikes(card);
+        if !alike.is_empty() {
+            for c in alike.into_iter().chain([card]) {
                 self.seen[c.0 as usize].0 &= sees.0;
             }
         }
@@ -444,14 +348,14 @@ impl State {
             if let Zone::Pile(p, color) = zone
                 && self.len(zone) < 2
             {
-                self.splay[p.0 as usize][color as usize] = None;
+                self.splay[p.index()][color as usize] = None;
             }
         }
     }
 
     fn link(&mut self, card: Card, zone: Zone, end: End) {
         let (c, i, z) = (card.0 as usize, zone.index(), &mut self.zones);
-        z.zone[c] = i as u8;
+        z.zone[c] = zone;
         z.len[i] += 1;
         let neighbour = match end {
             End::Front => std::mem::replace(&mut z.first[i], card.0),
@@ -472,7 +376,7 @@ impl State {
     fn unlink(&mut self, card: Card) {
         let z = &mut self.zones;
         let c = card.0 as usize;
-        let (i, prev, next) = (z.zone[c] as usize, z.prev[c], z.next[c]);
+        let (i, prev, next) = (z.zone[c].index(), z.prev[c], z.next[c]);
         match prev {
             NONE => z.first[i] = next,
             p => z.next[p as usize] = next,
@@ -508,7 +412,7 @@ impl State {
     }
 
     pub fn splay(&self, player: Player, color: Color) -> Option<Splay> {
-        self.splay[player.0 as usize][color as usize]
+        self.splay[player.index()][color as usize]
     }
 
     /// Whether splaying would change anything (rulebook p 14).
@@ -517,41 +421,61 @@ impl State {
     }
 
     pub(crate) fn set_splay(&mut self, player: Player, color: Color, splay: Option<Splay>) {
-        self.splay[player.0 as usize][color as usize] = splay;
+        self.splay[player.index()][color as usize] = splay;
     }
 
     /// How many of an icon are visible on the player's board.
     pub fn icons(&self, player: Player, icon: Icon) -> usize {
-        let mut total = 0;
+        self.icon_counts(player)[icon as usize]
+    }
+
+    /// How many of each icon are visible, in the order of [`Icon::ALL`].
+    pub fn icon_counts(&self, player: Player) -> [usize; Icon::ALL.len()] {
+        // Slots are top left, then bottom left, middle and right.
+        const ALL_SLOTS: &[usize] = &[0, 1, 2, 3];
+        let mut counts = [0; Icon::ALL.len()];
         for color in Color::ALL {
-            // Slots are top left, then bottom left, middle and right.
             let revealed: &[usize] = match self.splay(player, color) {
                 None => &[],
                 Some(Splay::Left) => &[3],
                 Some(Splay::Right) => &[0, 1],
                 Some(Splay::Up) => &[1, 2, 3],
-                Some(Splay::Aslant) => &[0, 1, 2, 3],
+                Some(Splay::Aslant) => ALL_SLOTS,
             };
-            for (depth, card) in self.cards(Zone::Pile(player, color)).enumerate() {
-                let slots = if depth == 0 { &[0, 1, 2, 3] } else { revealed };
+            let mut slots = ALL_SLOTS;
+            for card in self.cards(Zone::Pile(player, color)) {
+                let icons = &self.board_identity(card).def().icons;
+                for &slot in slots {
+                    if let Some(icon) = icons[slot] {
+                        counts[icon as usize] += 1;
+                    }
+                }
+                slots = revealed;
                 if slots.is_empty() {
                     break;
                 }
-                let icons = &self
-                    .identity(card)
-                    .expect("board cards are known")
-                    .def()
-                    .icons;
-                total += slots.iter().filter(|&&s| icons[s] == Some(icon)).count();
             }
         }
-        total
+        counts
+    }
+
+    /// The front of a card on a board, which is always known.
+    pub(crate) fn board_identity(&self, card: Card) -> CardId {
+        self.identity(card).expect("board cards are known")
     }
 
     // ---- Score and achievements ----
 
     pub fn score(&self, player: Player) -> u32 {
         self.cards(player.score()).map(|c| c.age() as u32).sum()
+    }
+
+    /// Who has the most points, then the most achievements, if anyone does.
+    pub(crate) fn leader_by_score(&self) -> Option<Player> {
+        let rank = |p: Player| (self.score(p), self.achievements(p));
+        let best = self.players().map(rank).max();
+        let mut leaders = self.players().filter(|&p| Some(rank(p)) == best);
+        leaders.next().filter(|_| leaders.next().is_none())
     }
 
     pub fn special(&self, special: Special) -> SpecialPlace {
@@ -603,10 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn zones_keep_order_and_round_trip() {
-        for i in 0..ZONES {
-            assert_eq!(Zone::from_index(i).index(), i);
-        }
+    fn zones_keep_order() {
         let mut s = known();
         s.move_card(Card(3), P1.hand(), End::Back);
         s.move_card(Card(4), P1.hand(), End::Back);
