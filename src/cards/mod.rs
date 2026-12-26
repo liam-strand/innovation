@@ -38,21 +38,16 @@ pub(crate) enum Effect {
     Normal(Run),
     /// "I demand": carried out by each vulnerable opponent.
     Demand(Run),
-    /// Not written yet. Kept so the card's shape is right: some rules count
-    /// cards with demand effects.
-    Todo,
-    TodoDemand,
 }
 
 impl Effect {
     pub fn is_demand(&self) -> bool {
-        matches!(self, Effect::Demand(_) | Effect::TodoDemand)
+        matches!(self, Effect::Demand(_))
     }
 
-    pub fn run(&self) -> Option<Run> {
+    pub fn run(&self) -> Run {
         match self {
-            Effect::Normal(run) | Effect::Demand(run) => Some(*run),
-            Effect::Todo | Effect::TodoDemand => None,
+            Effect::Normal(run) | Effect::Demand(run) => *run,
         }
     }
 }
@@ -79,11 +74,6 @@ impl CardDef {
 
     pub fn has_demand(&self) -> bool {
         self.effects.iter().any(Effect::is_demand)
-    }
-
-    /// Whether the engine can carry out this card's dogma yet.
-    pub fn is_playable(&self) -> bool {
-        self.effects.iter().all(|e| e.run().is_some())
     }
 }
 

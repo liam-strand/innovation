@@ -183,10 +183,7 @@ pub static CARDS: [CardDef; 10] = [
             }),
             Normal(|fx| {
                 let splayed = fx.me().splayed_colors().len();
-                // `may_exactly` expects to be asked for at least one card.
-                if splayed > 0 {
-                    fx.may_exactly(splayed, Tuck, |fx| fx.hand())?;
-                }
+                fx.may_exactly(splayed, Tuck, |fx| fx.hand())?;
                 Ok(())
             }),
         ],

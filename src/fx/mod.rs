@@ -51,7 +51,6 @@ pub struct Fact {
 
 /// Something that was done with a card.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
 pub struct Done {
     pub how: Do,
     pub by: Player,
@@ -87,8 +86,6 @@ pub struct Fx<'a> {
     facts: &'a [Fact],
 }
 
-// Some of the tools are for cards that aren't written yet.
-#[allow(dead_code)]
 impl<'a> Fx<'a> {
     pub(crate) fn new(start: State, answers: &'a [Choice], facts: &'a [Fact]) -> Fx<'a> {
         Fx {
@@ -369,6 +366,9 @@ impl<'a> Fx<'a> {
         and_then: impl Fn(&mut Self, Do, Candidates) -> Flow<Option<Card>>,
     ) -> Flow<Vec<Card>> {
         let mut done = Vec::new();
+        if n == 0 {
+            return Ok(done);
+        }
         let mut next = self.may(how, from(self))?;
         while let Some(card) = next {
             done.push(card);
@@ -433,11 +433,8 @@ impl<'a> Fx<'a> {
         self.self_executing = true;
         self.begin_dogma(def.id())?;
         for (number, effect) in (1..).zip(def.effects) {
-            // Until every card is written, those that aren't do nothing.
-            if let Some(run) = effect.run()
-                && !effect.is_demand()
-            {
-                self.step(self.me, Step::Normal(number), run)?;
+            if !effect.is_demand() {
+                self.step(self.me, Step::Normal(number), effect.run())?;
             }
         }
         self.close()?;
@@ -543,8 +540,7 @@ impl<'a> Fx<'a> {
         self.emit(Event::Special(special, to))
     }
 
-    /// "You may junk an available special achievement, or make one in the junk
-    /// available."
+    /// Offers to swap one special achievement between available and junked.
     pub fn may_junk_or_restore_special(&mut self) -> Flow<Option<Special>> {
         let place = |fx: &Fx, s| match fx.special(s) {
             SpecialPlace::Available => Some(SpecialPlace::Junked),
@@ -839,7 +835,6 @@ pub struct Seat<'a> {
     player: Player,
 }
 
-#[allow(dead_code)]
 impl Seat<'_> {
     pub fn player(&self) -> Player {
         self.player

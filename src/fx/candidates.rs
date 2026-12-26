@@ -23,7 +23,6 @@ pub struct Candidates {
     private: bool,
 }
 
-#[allow(dead_code)]
 impl Candidates {
     /// Cards whose fronts are for everybody to see.
     pub fn face_up(state: &State, cards: impl Iterator<Item = Card>) -> Candidates {
