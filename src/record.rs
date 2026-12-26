@@ -5,7 +5,7 @@ use crate::event::{Do, Event, Shown};
 use crate::game::{Game, Happened};
 use crate::notation::ast::*;
 use crate::state::SpecialPlace;
-use crate::types::{GameOver, Viewer};
+use crate::types::{GameOver, Player, Viewer};
 
 impl Game {
     /// The game so far, as this viewer could have written it down.
@@ -32,7 +32,7 @@ impl Game {
                     player,
                     events,
                 } => {
-                    let action = action(&events, viewer);
+                    let action = action(&events, viewer, player);
                     let player = seat(player);
                     match record.entries.last_mut() {
                         Some(Entry::Turn(t)) if t.round == round && t.player == player => {
@@ -86,7 +86,7 @@ fn setup(events: &[Event], viewer: Viewer) -> Vec<Initial> {
         .collect()
 }
 
-fn action(events: &[Event], viewer: Viewer) -> Action {
+fn action(events: &[Event], viewer: Viewer, actor: Player) -> Action {
     let mut rest = events[1..].iter();
     let kind = match &events[0] {
         Event::Draw(card) => ActionKind::Draw(draw(card, viewer)),
@@ -101,7 +101,7 @@ fn action(events: &[Event], viewer: Viewer) -> Action {
         }),
         other => unreachable!("{other:?} doesn't start an action"),
     };
-    let after = effects(&mut rest, viewer);
+    let after = effects(&mut rest, viewer, actor);
     Action {
         kind,
         triggered: (!after.is_empty()).then_some(after),
@@ -117,7 +117,7 @@ fn blocks(events: Events, viewer: Viewer) -> Vec<Block> {
     let mut blocks = Vec::new();
     while let Some(Event::Begin(player, step)) = events.next() {
         let (kind, label) = block_header(*step);
-        let effects = effects(events, viewer);
+        let effects = effects(events, viewer, *player);
         if !effects.is_empty() {
             blocks.push(Block {
                 label,
@@ -132,14 +132,14 @@ fn blocks(events: Events, viewer: Viewer) -> Vec<Block> {
 }
 
 /// Reads up to the end of a step.
-fn effects(events: Events, viewer: Viewer) -> Vec<Effect> {
+fn effects(events: Events, viewer: Viewer, actor: Player) -> Vec<Effect> {
     let mut effects: Vec<Effect> = Vec::new();
     while let Some(event) = events.next() {
         let kind = match event {
             Event::End => break,
             Event::Decline(seen) if !seen.by(viewer) => continue,
             Event::Begin(player, _) => {
-                let inside = self::effects(events, viewer);
+                let inside = self::effects(events, viewer, *player);
                 EffectKind::Aside(seat(*player), inside)
             }
             Event::Dogma(id) => EffectKind::Dogma(Dogma {
@@ -147,7 +147,11 @@ fn effects(events: Events, viewer: Viewer) -> Vec<Effect> {
                 modifiers: Vec::new(),
                 blocks: blocks(events, viewer),
             }),
-            event => simple(event, viewer).expect("the rest are simple"),
+            event => {
+                let mut kind = simple(event, viewer).expect("the rest are simple");
+                add_source(&mut kind, event, viewer, actor);
+                kind
+            }
         };
         if let Some(last) = effects.last_mut()
             && merge(&mut last.kind, &kind)
@@ -160,6 +164,34 @@ fn effects(events: Events, viewer: Viewer) -> Vec<Effect> {
         });
     }
     effects
+}
+
+/// Cards are assumed to come from the acting player's hand. If one came from
+/// another hand or a score pile that the viewer can't look into, say so.
+fn add_source(kind: &mut EffectKind, event: &Event, viewer: Viewer, actor: Player) {
+    let Event::Move { from, .. } = event else {
+        return;
+    };
+    let Some(owner) = from.looker() else {
+        return;
+    };
+    if *from == actor.hand() || viewer.includes(owner) {
+        return;
+    }
+    let items = match kind {
+        EffectKind::Cards(_, items) | EffectKind::Transfer(items, _) => items,
+        // One side of an exchange is empty.
+        EffectKind::Exchange(mine, theirs) if mine.is_empty() => theirs,
+        EffectKind::Exchange(mine, _) => mine,
+        _ => return,
+    };
+    if let Some(item) = items.first_mut() {
+        let place = Place {
+            player: (owner != actor).then(|| seat(owner)),
+            zone: Some(convert::zone(*from)),
+        };
+        item.source = Some(Source { place, nth: None });
+    }
 }
 
 /// Several cards in a row share a verb: r B001,B002. Returns false if these two
