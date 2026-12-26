@@ -2,6 +2,7 @@
  *
  * A compact text record of a game of Innovation Ultimate, in the spirit of
  * chess PGN (document -> record) and FEN (document -> position).
+ * Page references are to the Innovation Ultimate rulebook, version 0.9.
  *
  * The grammar is W3C-style EBNF:
  *   ::=  definition        |   alternation       ( )  grouping
@@ -22,14 +23,15 @@
  *   player   p + seat number          p2
  *   color    R Y G B P                only after k or c, or naming a pile
  *   special  * + name                 *World
- *   icon     : + name                 :crown
+ *   icon     : + name                 :industry
  *
  * Verbs:
- *   a achieve      f foreshadow   m meld       t tuck        x dogma
- *   c choose       g safeguard    o promote    u dig         y parley
- *   d draw         i decree       r return     v reveal      z seize
- *   e endorse      j junk         s score      w exchange    > transfer
- *                  k splay                                   - decline
+ *   a achieve      f foreshadow   m meld       t tuck        y parley
+ *   c choose       g safeguard    o promote    u dig         z seize
+ *   d draw         h auspice      n coin flip  v reveal      > transfer
+ *   e endorse      i decree       r return     w exchange    - decline
+ *                  j junk         s score      x dogma, self- or super-execute
+ *                  k splay
  */
 
 document     ::= S? ( record | position ) S?
@@ -38,61 +40,77 @@ document     ::= S? ( record | position ) S?
 
 /* Omit the result if the game is unfinished. To start from a position, give
  * it as a tag: [Position "..."]. */
-record       ::= ( tag S? )* ( setup S )? turn ( S turn )* ( S result )?
+record       ::= ( tag S? )* ( setup S )? turn ( S ( turn | concession ) )*
+                 ( S result )?
 
 tag          ::= '[' tag_name S string ']'       /* PGN-style header */
 tag_name     ::= [A-Za-z]+                       /* Players, Sets, Date, ... */
 string       ::= '"' [^"]* '"'
 
-/* The simultaneous initial melds. Seats are numbered clockwise; who goes
- * first follows from the card titles. */
+/* The simultaneous initial melds, with the card kept in hand if known:
+ * p1 m B003 (B010). Seats are numbered clockwise; who goes first follows
+ * from the card titles (p 5). */
 setup        ::= '0.' S? initial ( S? ',' S? initial )*
-initial      ::= player S 'm' S? card
+initial      ::= player S 'm' S? card ( S? '(' S? card S? ')' )?
 
 turn         ::= round '.' S? player S ( free S? '|' S? )?
                  action ( S? '|' S? action )*
 round        ::= [1-9] [0-9]*
+concession   ::= player S 'concedes'             /* the others play on (p 17) */
 
 /* ---------------- Actions ---------------- */
 
-action       ::= ( draw | meld_one | achieve | dogma | endorse | decree | ext )
+action       ::= ( draw | meld_one | achieve | dogma | decree | ext )
                  ( S? triggered )?
+               | 'd' S? triggered                /* karma replaced the draw */
+meld_one     ::= 'm' S? card source?             /* A018@museum, p 27 */
+decree       ::= 'i' S? special                  /* the whole hand is junked */
 
-/* Start-of-turn use of the artifact on display; not one of the turn's
- * actions. */
-free         ::= '+' S? ( dogma | return )
+/* Showcasing the artifact on display (p 26), which is not one of the turn's
+ * actions. Omit it if the free dogma is declined and nothing else is chosen. */
+free         ::= '+' S? ( dogma ( S? triggered )? | triggered )
 
-/* What the acting player does because of the action but outside any dogma
- * effect: promoting, digging, seizing, karma.   m B020 {o E014; x E014} */
+/* Choices and reveals the action causes outside any dogma effect: promoting,
+ * digging, city icons, decrees, karma, fading, the order of returned
+ * artifacts. They are the acting player's unless inside an aside. */
 triggered    ::= '{' S? ( effects S? )? '}'
-
-meld_one     ::= 'm' S? card source?
-endorse      ::= 'e' S? card S? '(' S? card S? ',' S? card S? ')'
-                 ( S? block )*                   /* dogma card (city, tucked) */
-decree       ::= 'i' S? special ( S items )?     /* items: figures spent */
 
 /* ---------------- Dogma resolution ---------------- */
 
-dogma        ::= 'x' S? card ( S? block )*
+dogma        ::= 'x' S? card execution
+promote      ::= 'o' S? card execution           /* its free dogma included */
+execution    ::= ( S? modifiers )? ( S? block )*
 
-/* One block per player per dogma effect, in the order executed (sharing
- * players before the activating player).
+/* Made when a Dogma action starts, in this order (p 15): parley to use a
+ * distant player's card, endorse, auspice, "would" karma.
+ *   x B047 (y 2; e C028 3; h; {d2; s 2}) 1:!p1{...} */
+modifiers    ::= '(' S? modifier ( S? ';' S? modifier )* S? ')'
+modifier     ::= parley | endorse | auspice | triggered
+endorse      ::= 'e' S? card S item              /* city, then junked card */
+auspice      ::= 'h'
+
+/* One block per player per execution of an effect, in the order executed
+ * (sharing players before the activating player).
  *   label   which effect: 1, 2, ... or e for an echo effect. Optional if
  *           every execution has a block, even an empty one; needed otherwise.
  *   !       the player is executing a demand or compel effect
- *   +       the activating player's share bonus
- * A parley is written in the parleying player's block: p3{y B012; d2} joins
- * in sharing, !p3{y B012} escapes a demand, and a leading p1{y B012} pays to
- * activate a distant player's card. */
-block        ::= ( label ':' )? ( '!' | '+' )? player '{' S? ( effects S? )? '}'
+ *   +       the activating player's free draw for sharing
+ * A sharing or vulnerable player's parley is written in their own block:
+ * p3{y 1; d2} joins in sharing, !p3{y 1} escapes a demand (p 18). */
+block        ::= ( label ':' )? ( '!' | '+' )? player triggered
 label        ::= [1-9] | 'e'
 
 effects      ::= effect ( S? ';' S? effect )*
 effect       ::= draw | meld | tuck | score | return | transfer | exchange
                | junk | splay_pile | achieve | reveal | choose | dogma | parley
-               | foreshadow | promote | safeguard | dig | seize | decline | ext
+               | foreshadow | promote | safeguard | dig | seize | decline
+               | coin | aside | ext
 
-/* Record the age actually drawn, after skipping empty decks. "=" gives the
+/* Another player's choice or reveal in the middle of this one's effect, such
+ * as a value "of my choice" in a demand:   !p2{p1{c 3}; > 3,3 p1.hand} */
+aside        ::= player triggered
+
+/* Record the age actually drawn, after skipping empty ages. "=" gives the
  * card's identity where it is public, or in a full or one-sided log. */
 draw         ::= 'd' S? hidden identity?
 dig          ::= 'u' S? hidden identity?
@@ -105,16 +123,21 @@ return       ::= 'r' S? items
 reveal       ::= 'v' S? items                    /* shown, but not moved */
 foreshadow   ::= 'f' S? items
 safeguard    ::= 'g' S? items
-promote      ::= 'o' S? card
+achieve      ::= 'a' S? item
 parley       ::= 'y' S? item                     /* card returned as payment */
-seize        ::= 'z' S? items ( S place )?
+seize        ::= 'z' S? card                     /* taken instead of digging */
 transfer     ::= '>' S? items S place
 exchange     ::= 'w' S? ( items S? )? '<>' ( S? items )?   /* mine <> theirs */
 junk         ::= 'j' S? ( items | 'deck' S? hidden )       /* or a whole deck */
-splay_pile   ::= 'k' S? color ( splay | '_' )    /* _ = unsplay */
-achieve      ::= 'a' S? ( item | special )
+splay_pile   ::= 'k' S? ( player '.' )? color ( splay | '_' )
+                 /* _ = unsplay; kp2.R_ acts on another player's board */
+coin         ::= 'n' S? ( 'win' | 'lose' )
+
+/* Needed only where the effects that follow do not show the choice. For
+ * "choose to either A or B", give the number of the option taken. */
 choose       ::= 'c' S? choice ( S? ',' S? choice )*
-choice       ::= card | color | player | icon | number | 'yes' | 'no'
+choice       ::= card | color | player | icon | number | 'set' S set
+               | 'yes' | 'no'
 decline      ::= '-'                             /* turned down a "you may" */
 
 /* Escape hatch for anything without a verb:  ~keyword(items) */
@@ -125,14 +148,17 @@ keyword      ::= [a-z]+
 
 /* Listed in the order handled, where the order matters. */
 items        ::= item ( S? ',' S? item )*
-item         ::= ( card | hidden | '?' ) source?  /* ? = nothing is known */
-hidden       ::= set? age                         /* set, if the back shows it */
+item         ::= thing source?
+thing        ::= card | hidden | special | '?'    /* ? = nothing is known */
+hidden       ::= set? age                         /* set, if it is not base */
 
-/* Say where a card came from only if replay cannot tell:  r 3@score */
-source       ::= '@' place
+/* Say where a card came from only if replay cannot tell:  r 3@score
+ * A number picks between cards that look alike, oldest first; the second
+ * 3 in your Safe is  3@safe:2 */
+source       ::= '@' place ( ':' number )?
 
-/* A bare zone belongs to the executing player. A bare player means the zone
- * is determined by the card text. */
+/* A bare zone belongs to the executing player, unless it is shared. A bare
+ * player means the zone is determined by the card text. */
 place        ::= zone | player ( '.' zone )?
 zone         ::= 'hand' | 'score' | 'board' | 'achievements' | 'forecast'
                | 'safe' | 'display' | 'museum'
@@ -140,51 +166,54 @@ zone         ::= 'hand' | 'score' | 'board' | 'achievements' | 'forecast'
 
 /* ---------------- Result ---------------- */
 
-/* Several winners means a team win. */
+/* Several winners means a team win. The reasons are those on p 17. */
 result       ::= '#' S? ( 'draw' | player ( S? ',' S? player )* )
                  ( S? '(' reason ')' )?
-reason       ::= 'achievements' | 'score' | 'dogma' | 'resignation'
+reason       ::= 'achievements' | 'score' | 'effect' | 'elimination'
 
 /* ---------------- Position ---------------- */
 
-/* A complete snapshot: the player to act, everyone's cards, then the shared
- * zones. Empty piles and zones are omitted. Example:
+/* A snapshot between actions: the player to act, everyone's cards, then the
+ * shared zones. Empty piles and zones are omitted. Example:
  *   5.p2/1 p1 [R:B004 B>:B014,B003] hand(1,B020) score(3,3)
  *          p2 [Y^:B018,B009] achievements(1,*World)
- *          shared available(2,3,4,5,6,7,8,9) */
+ *          shared available(2,3,4,5,6,7,8,9,10) */
 position     ::= to_move ( S player_state )+ ( S shared_state )?
 to_move      ::= round '.' player ( '/' [12] )?   /* actions left; default 2 */
 player_state ::= player S? '[' S? ( pile ( S pile )* S? )? ']' ( S? contents )*
 shared_state ::= 'shared' ( S contents )+
 pile         ::= color splay? ':' card ( ',' card )*          /* top first */
-contents     ::= zone S? '(' S? held ( S? ',' S? held )* S? ')'
-held         ::= card | hidden | '?' | special
+contents     ::= zone S? '(' S? thing ( S? ',' S? thing )* S? ')'
 
 /* ---------------- Lexical ---------------- */
 
-card         ::= set [0-9] [0-9] [0-9]            /* as in cards.json */
+card         ::= set [0-9] [0-9] [0-9]            /* as printed on the card */
 set          ::= 'A' | 'B' | 'C' | 'E' | 'F' | 'U'
                  /* Artifacts, Base, Cities, Echoes, Figures, Unseen */
-age          ::= '10' | '11' | [1-9]
-player       ::= 'p' [1-5]
+age          ::= '10' | '11' | [0-9]        /* 0 is F116-F130, base backs */
+player       ::= 'p' ( '10' | [1-9] )             /* 5, + 1 per expansion */
 color        ::= 'R' | 'Y' | 'G' | 'B' | 'P'
 splay        ::= '<' | '>' | '^' | '/'            /* left right up aslant */
-special      ::= '*' [A-Za-z]+                    /* special achievement */
-icon         ::= ':' [a-z]+
+special      ::= '*' [A-Za-z]+        /* special achievement, decree, museum */
+icon         ::= ':' [a-z]+        /* authority avatar concept efficiency
+                                       health industry prosperity */
 number       ::= [0-9]+
 S            ::= ( [ \t\r\n] | comment )+
 comment      ::= '%' [^\r\n]* [\r\n]              /* runs to end of line */
 
-/* ---------------- Example (card codes are placeholders) ----------------
+/* ---------------- Example ----------------
+ * A legal opening with the base set. Writing: "Draw a 2." Archery: "I DEMAND
+ * you draw a 1, then transfer the highest card in your hand to my hand!" and
+ * "Junk an available achievement of value 1 or 2." Archery comes first in the
+ * alphabet, so p2 starts.
 
 [Players "Ann, Bob"]
-[Sets "Base, Echoes"]
-0. p1 m B003, p2 m B007
-1.p1 d1                              % the first player gets one action
-1.p2 m B011 | d1
-2.p1 x B003 1:p2{r 1; d2} 1:p1{r B012; d2=B020} +p1{d1} | m B020
-2.p2 x B007 1:!p1{> B005 p2.hand} 2:p2{kG>} | a 1
-3.p1 m B031 {o E014; x E014 e:p1{c 3; j deck 3} 1:p1{-}} | d 2
-# p2 (achievements)
+[Sets "Base"]
+0. p1 m B012, p2 m B001                       % Writing, Archery
+1.p2 d1                                       % one action on the first turn
+1.p1 x B012 1:p1{d2} | d1
+2.p2 x B001 1:!p1{d1; > 2 p2.hand} 2:p2{j 1} | m B020
+2.p1 m B009 | d1                              % The Wheel: p1 can now share
+3.p2 x B001 2:p1{j 2} 2:p2{} +p2{d2} | x B020 1:p2{r 1,2; d2; s 2; d2; s 2}
 
 */
