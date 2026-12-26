@@ -1,6 +1,8 @@
 //! Base set, age 2.
 
 use super::prelude::*;
+use crate::event::Place;
+use crate::fx::Seat;
 
 pub static CARDS: [CardDef; 10] = [
     CardDef {
@@ -10,7 +12,21 @@ pub static CARDS: [CardDef; 10] = [
         color: Red,
         icons: [Some(Authority), None, Some(Authority), Some(Authority)],
         featured: Authority,
-        effects: &[TodoDemand, Todo],
+        effects: &[
+            Demand(|fx| {
+                let to = Transfer(fx.demander().to_hand());
+                fx.must_several(2, to, |fx| fx.hand())?;
+                fx.draw(2)?;
+                Ok(())
+            }),
+            Normal(|fx| {
+                let five = |p: Seat| p.colors().len() == 5;
+                if five(fx.me()) && !fx.opponents().any(five) {
+                    fx.claim(Empire)?;
+                }
+                Ok(())
+            }),
+        ],
     },
     CardDef {
         number: 17,
@@ -19,7 +35,27 @@ pub static CARDS: [CardDef; 10] = [
         color: Red,
         icons: [Some(Authority), Some(Authority), None, Some(Authority)],
         featured: Authority,
-        effects: &[Todo],
+        effects: &[Normal(|fx| {
+            fx.must(Meld, fx.hand())?;
+            // Nothing is left to choose from if nothing was melded first.
+            if fx.may(Meld, fx.hand())?.is_none() {
+                return Ok(());
+            }
+            let Some(red) = fx.me().top(Red) else {
+                return Ok(());
+            };
+            if !fx.may_do()? {
+                return Ok(());
+            }
+            let others: Vec<_> = fx.opponents().map(|p| p.player()).collect();
+            if let Some(other) = fx.choose_player(&others)? {
+                fx.put(Transfer(Place::Board(other)), red)?;
+                if let Some(green) = fx.seat(other).top(Green) {
+                    fx.put(Meld, green)?;
+                }
+            }
+            Ok(())
+        })],
     },
     CardDef {
         number: 18,
@@ -60,7 +96,24 @@ pub static CARDS: [CardDef; 10] = [
         color: Yellow,
         icons: [Some(Health), Some(Health), None, Some(Authority)],
         featured: Health,
-        effects: &[Todo, Todo],
+        effects: &[
+            Normal(|fx| {
+                for _ in fx.me().colors_with(Health) {
+                    fx.draw(2)?;
+                }
+                Ok(())
+            }),
+            Normal(|fx| {
+                let green = fx.hand().filter(|c| c.color == Green);
+                if fx.may(Tuck, green)?.is_none() {
+                    fx.junk_deck(2)?;
+                    if let Some(card) = fx.top_card_named("Fermenting") {
+                        fx.put(Junk, card)?;
+                    }
+                }
+                Ok(())
+            }),
+        ],
     },
     CardDef {
         number: 20,
@@ -69,7 +122,13 @@ pub static CARDS: [CardDef; 10] = [
         color: Green,
         icons: [Some(Health), Some(Prosperity), None, Some(Prosperity)],
         featured: Prosperity,
-        effects: &[Todo],
+        effects: &[Normal(|fx| {
+            let returned = fx.may_any_number(Return, |fx| fx.hand())?;
+            for _ in fx.these(&returned).values() {
+                fx.draw_and(Score, 2)?;
+            }
+            Ok(())
+        })],
     },
     CardDef {
         number: 21,
@@ -78,7 +137,19 @@ pub static CARDS: [CardDef; 10] = [
         color: Green,
         icons: [None, Some(Prosperity), Some(Prosperity), Some(Authority)],
         featured: Prosperity,
-        effects: &[TodoDemand, Todo],
+        effects: &[
+            Demand(|fx| {
+                let to = Transfer(fx.demander().to_score());
+                fx.must(to, fx.me().score_pile().ages(1..=1))?;
+                Ok(())
+            }),
+            Normal(|fx| {
+                if fx.transferred_by_demand() {
+                    fx.draw_and(Score, 1)?;
+                }
+                Ok(())
+            }),
+        ],
     },
     CardDef {
         number: 22,
@@ -87,7 +158,13 @@ pub static CARDS: [CardDef; 10] = [
         color: Blue,
         icons: [None, Some(Health), Some(Health), Some(Concept)],
         featured: Health,
-        effects: &[Todo],
+        effects: &[Normal(|fx| {
+            if fx.me().score_pile().count() > fx.hand().count() {
+                fx.draw(3)?;
+                fx.draw(3)?;
+            }
+            Ok(())
+        })],
     },
     CardDef {
         number: 23,
@@ -96,7 +173,12 @@ pub static CARDS: [CardDef; 10] = [
         color: Blue,
         icons: [None, Some(Concept), Some(Prosperity), Some(Concept)],
         featured: Concept,
-        effects: &[Todo],
+        effects: &[Normal(|fx| {
+            if let Some(card) = fx.may(Return, fx.hand())? {
+                fx.draw_and(Meld, card.age() + 1)?;
+            }
+            Ok(())
+        })],
     },
     CardDef {
         number: 24,
@@ -105,7 +187,22 @@ pub static CARDS: [CardDef; 10] = [
         color: Purple,
         icons: [None, Some(Authority), Some(Authority), Some(Authority)],
         featured: Authority,
-        effects: &[TodoDemand, Todo],
+        effects: &[
+            Demand(|fx| {
+                let theirs = fx.demander().colors();
+                let tops = fx.me().top_cards();
+                let new_color = tops.filter(|c| !theirs.contains(&c.color));
+                let to = Transfer(fx.demander().to_score());
+                if fx.must(to, new_color)?.is_some() {
+                    fx.draw_and(Tuck, 1)?;
+                }
+                Ok(())
+            }),
+            Normal(|fx| {
+                fx.draw_and(Tuck, 1)?;
+                Ok(())
+            }),
+        ],
     },
     CardDef {
         number: 25,
@@ -114,6 +211,15 @@ pub static CARDS: [CardDef; 10] = [
         color: Purple,
         icons: [None, Some(Concept), Some(Concept), Some(Concept)],
         featured: Concept,
-        effects: &[Todo, Todo],
+        effects: &[
+            Normal(|fx| {
+                fx.may_splay(&Color::ALL, Splay::Left)?;
+                Ok(())
+            }),
+            Normal(|fx| {
+                fx.may(Score, fx.hand())?;
+                Ok(())
+            }),
+        ],
     },
 ];
