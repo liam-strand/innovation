@@ -3,10 +3,8 @@
 A rules engine for the card game Innovation Ultimate, with a compact notation
 for writing games down.
 
-So far it knows the four actions, sharing, demands, achievements and hidden
-information for 2 or 3 players with the base set. All 115 cards can be drawn,
-melded, scored and so on. The effects of those above age 1 are still being
-added, so not all of them can be used for a Dogma action yet.
+It plays complete games with the base set for 2 or 3 players: all 115 cards,
+with hidden information. It doesn't know the expansions or team play.
 
 ## Trying it
 
@@ -60,11 +58,10 @@ Normal(|fx| {
 })
 ```
 
-### Adding a card
+### Changing a card
 
-Replace its `Todo` or `TodoDemand` in `src/cards/age??.rs`, then add a test to
-`tests/cards/age??.rs`, worked out from the printed card rather than from what the
-engine does.
+Cards are in `src/cards/age??.rs`. Their tests, in `tests/cards/age??.rs`, are
+worked out from the printed cards rather than from what the engine does.
 
 `download_cards.py` and `download_metadata.py` fetch card images and texts from
 the publisher's site for reference. They aren't part of this repository.

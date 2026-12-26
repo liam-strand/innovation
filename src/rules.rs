@@ -116,12 +116,11 @@ fn action_options(state: &State) -> Vec<Opt> {
     let me = state.turn;
     let highest = (state.score(me) / 5).min(state.highest_top(me) as u32);
     let achievable = |c: &Card| c.age() as u32 <= highest;
-    let playable = |&c: &Card| state.board_identity(c).def().is_playable();
     let available = state.cards(Zone::Available);
     std::iter::once(Choice::Draw)
         .chain(state.cards(me.hand()).map(Choice::Card))
         .chain(available.filter(achievable).map(Choice::Achieve))
-        .chain(state.tops(me).filter(playable).map(Choice::Dogma))
+        .chain(state.tops(me).map(Choice::Dogma))
         .map(Opt::sure)
         .collect()
 }
@@ -153,7 +152,7 @@ fn dogma(fx: &mut Fx, card: Card) -> Flow {
         fx.begin_dogma(id)?;
         let mut shared = false;
         for (number, effect) in (1..).zip(def.effects) {
-            let body = effect.run().expect("only playable cards are offered");
+            let body = effect.run();
             if effect.is_demand() {
                 for &p in &vulnerable {
                     run(fx, p, Step::Demand(number), body)?;

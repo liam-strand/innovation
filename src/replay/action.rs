@@ -144,9 +144,6 @@ impl Replayer<'_> {
         let Some(card) = state.tops(who).find(|&c| state.identity(c) == Some(id)) else {
             return self.fail(format!("{id:?} isn't a top card on {who}'s board"));
         };
-        if !id.def().is_playable() {
-            return self.fail(format!("the engine doesn't know how to use {id:?} yet"));
-        }
         Ok(Choice::Dogma(card))
     }
 
