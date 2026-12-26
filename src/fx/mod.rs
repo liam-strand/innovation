@@ -213,8 +213,12 @@ impl<'a> Fx<'a> {
         if from.is_empty() {
             return Ok(None);
         }
+        if how == Do::SelfExecute {
+            // The achievement comes before the choice of card.
+            self.chain_rule()?;
+        }
         if let Some(card) = from.only_one() {
-            self.put(how, card)?;
+            self.carry_out(how, card)?;
             return Ok(Some(card));
         }
         let mut options = from.options();
@@ -225,7 +229,11 @@ impl<'a> Fx<'a> {
                 sure: false,
             });
         }
-        self.choose(how, options, any_order)
+        let card = self.choose(how, options, any_order)?;
+        if let Some(card) = card {
+            self.carry_out(how, card)?;
+        }
+        Ok(card)
     }
 
     /// Does something with `n` cards, or with as many as there are, one at a
@@ -292,10 +300,14 @@ impl<'a> Fx<'a> {
         }
         let mut options = from.options();
         options.push(Opt::sure(Choice::Decline));
-        self.choose(how, options, false)
+        let card = self.choose(how, options, false)?;
+        if let Some(card) = card {
+            self.put(how, card)?;
+        }
+        Ok(card)
     }
 
-    /// Lets the player choose, and does it unless they decline.
+    /// Lets the player choose a card, or decline if that is an option.
     fn choose(&mut self, how: Do, options: Vec<Opt>, any_order: bool) -> Flow<Option<Card>> {
         let choice = self.decide(Decision {
             player: self.me,
@@ -303,9 +315,6 @@ impl<'a> Fx<'a> {
             options,
             any_order,
         })?;
-        if let Some(card) = choice.card() {
-            self.put(how, card)?;
-        }
         Ok(choice.card())
     }
 
@@ -357,6 +366,13 @@ impl<'a> Fx<'a> {
 
     /// Does something with a particular card.
     pub fn put(&mut self, how: Do, card: Card) -> Flow {
+        if how == Do::SelfExecute {
+            self.chain_rule()?;
+        }
+        self.carry_out(how, card)
+    }
+
+    fn carry_out(&mut self, how: Do, card: Card) -> Flow {
         let me = self.me;
         let (to, end) = match how {
             Do::Meld => (Zone::Pile(me, self.def(card)?.color), End::Front),
@@ -385,13 +401,18 @@ impl<'a> Fx<'a> {
         self.emit(Event::Reveal(self.shown(card)))
     }
 
+    /// Whoever is about to self-execute a card while already doing so first
+    /// draws and achieves an 11 (rulebook p 17).
+    fn chain_rule(&mut self) -> Flow {
+        if self.self_executing {
+            self.draw_and(Do::Achieve, MAX_AGE)?;
+        }
+        Ok(())
+    }
+
     /// Carries out the card's non-demand effects, without sharing.
     fn self_execute(&mut self, card: Card) -> Flow {
         let def = self.def(card)?;
-        if self.self_executing {
-            // The Chain Rule (rulebook p 17).
-            self.draw_and(Do::Achieve, MAX_AGE)?;
-        }
         let before = (self.dogma_start, self.self_executing);
         self.self_executing = true;
         self.begin_dogma(def.id())?;
