@@ -173,11 +173,27 @@ impl<'a> Fx<'a> {
 
     /// What has been done with cards since this dogma began.
     pub fn done_so_far(&self) -> Vec<Done> {
+        self.done_since(self.dogma_start, |_| true)
+    }
+
+    /// What has been done due to this card during the whole action, however
+    /// often its dogma has been executed.
+    pub fn done_this_action_by(&self, card: CardId) -> Vec<Done> {
+        self.done_since(0, |dogma| dogma == card)
+    }
+
+    fn done_since(&self, start: usize, due_to: impl Fn(CardId) -> bool) -> Vec<Done> {
         let mut done = Vec::new();
+        // The cards whose dogmas are running, innermost last.
+        let mut dogmas = Vec::new();
         // Who has been acting, and whether they were subject to a demand.
         let mut acting: Vec<(Player, bool)> = Vec::new();
-        for event in &self.events[self.dogma_start..] {
+        for event in &self.events[start..] {
             match *event {
+                Event::Dogma(card) => dogmas.push(card),
+                Event::DogmaEnd => {
+                    dogmas.pop();
+                }
                 Event::Begin(player, step) => {
                     let outer = acting.last().is_some_and(|&(_, demand)| demand);
                     acting.push((player, outer || matches!(step, Step::Demand(_))));
@@ -185,7 +201,7 @@ impl<'a> Fx<'a> {
                 Event::End => {
                     acting.pop();
                 }
-                Event::Move { how, .. } => {
+                Event::Move { how, .. } if dogmas.last().is_some_and(|&d| due_to(d)) => {
                     let &(by, in_demand) = acting.last().expect("cards move during steps");
                     done.push(Done { how, by, in_demand });
                 }
