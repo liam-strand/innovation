@@ -231,14 +231,23 @@ impl Replayer<'_> {
             let card = option.choice.card()?;
             (option.choice == make(card)).then_some((option, card))
         };
-        let options: Vec<(Opt, Card)> = decision.options.iter().filter_map(with_card).collect();
+        let mut options: Vec<(Opt, Card)> = decision.options.iter().filter_map(with_card).collect();
         let who = decision.player;
-        if let Some(source) = &item.source
-            && !options
+        if let Some(source) = &item.source {
+            options.retain(|&(_, c)| self.is_in(c, source.place, who));
+            if options.is_empty() {
+                return self.fail(format!("the card doesn't come from {}", source.place));
+            }
+        } else if let Thing::Hidden(back) = item.thing {
+            // An age alone means a card from the player's hand, if that can be.
+            let state = self.game.state();
+            let in_hand = |c: Card| state.zone_of(c) == who.hand();
+            if options
                 .iter()
-                .any(|&(_, c)| self.is_in(c, source.place, who))
-        {
-            return self.fail(format!("the card doesn't come from {}", source.place));
+                .any(|&(_, c)| c.age() == back.age && in_hand(c))
+            {
+                options.retain(|&(_, c)| in_hand(c));
+            }
         }
         match &item.thing {
             Thing::Card(code) => self.find_named(&options, *code),
