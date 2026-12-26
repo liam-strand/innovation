@@ -1,0 +1,12 @@
+[package]
+name = "innovation"
+version = "0.1.0"
+edition = "2024"
+description = "Rules engine, notation and bots for the card game Innovation Ultimate"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[profile.dev]
+opt-level = 1
