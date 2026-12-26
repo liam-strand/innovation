@@ -318,10 +318,6 @@ fn mistakes_are_pointed_out() {
     bad("5.p1 x B001 1:!p2{d1}", "p2 has to choose");
     bad("5.p1 x B001 1:!p2{d1; > 1 p2.hand}", "p2 has to choose");
     bad("5.p1 x B001 1:!p2{d1; > 1 hand}", "p2 has to choose");
-    fails(
-        &from("5.p1 p1 [Y:B018] p2 []", "5.p1 x B018"),
-        "the engine doesn't know how to use B018 Canal Building yet",
-    );
     fails("1.p1 d1", "has to begin with the starting melds");
     fails(
         "0. p1 m B012, p2 m B012\n1.p1 d1",

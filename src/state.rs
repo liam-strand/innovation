@@ -8,7 +8,9 @@
 
 use crate::cards::{COUNT, CardId, MAX_AGE};
 use crate::rng::Rng;
-use crate::types::{Color, Icon, MAX_PLAYERS, PLAYER_COUNTS, Player, Special, Splay, Viewer};
+use crate::types::{
+    Color, GameOver, Icon, MAX_PLAYERS, PLAYER_COUNTS, Player, Reason, Special, Splay, Viewer,
+};
 use std::fmt;
 
 impl Player {
@@ -79,7 +81,7 @@ impl Zone {
     }
 
     /// The player who may look at the fronts of these face-down cards.
-    fn looker(self) -> Option<Player> {
+    pub(crate) fn looker(self) -> Option<Player> {
         match self {
             Zone::Hand(p) | Zone::Score(p) => Some(p),
             _ => None,
@@ -262,6 +264,18 @@ impl State {
         self.lost[player.index()] = true;
     }
 
+    /// The end of the game, if everyone else is out.
+    pub(crate) fn last_one_left(&self) -> Option<GameOver> {
+        let mut left = self.players();
+        match (left.next(), left.next()) {
+            (winner, None) => Some(GameOver {
+                winner,
+                reason: Reason::Elimination,
+            }),
+            _ => None,
+        }
+    }
+
     // ---- Cards ----
 
     pub fn cards(&self, zone: Zone) -> Cards<'_> {
@@ -424,6 +438,10 @@ impl State {
         self.splay[player.index()][color as usize] = splay;
     }
 
+    pub fn bottom(&self, player: Player, color: Color) -> Option<Card> {
+        self.cards(Zone::Pile(player, color)).last()
+    }
+
     /// How many of an icon are visible on the player's board.
     pub fn icons(&self, player: Player, icon: Icon) -> usize {
         self.icon_counts(player)[icon as usize]
@@ -431,32 +449,43 @@ impl State {
 
     /// How many of each icon are visible, in the order of [`Icon::ALL`].
     pub fn icon_counts(&self, player: Player) -> [usize; Icon::ALL.len()] {
-        // Slots are top left, then bottom left, middle and right.
-        const ALL_SLOTS: &[usize] = &[0, 1, 2, 3];
         let mut counts = [0; Icon::ALL.len()];
         for color in Color::ALL {
-            let revealed: &[usize] = match self.splay(player, color) {
-                None => &[],
-                Some(Splay::Left) => &[3],
-                Some(Splay::Right) => &[0, 1],
-                Some(Splay::Up) => &[1, 2, 3],
-                Some(Splay::Aslant) => ALL_SLOTS,
-            };
-            let mut slots = ALL_SLOTS;
-            for card in self.cards(Zone::Pile(player, color)) {
-                let icons = &self.board_identity(card).def().icons;
-                for &slot in slots {
-                    if let Some(icon) = icons[slot] {
-                        counts[icon as usize] += 1;
-                    }
-                }
-                slots = revealed;
-                if slots.is_empty() {
-                    break;
-                }
-            }
+            self.count_icons(player, color, &mut counts);
         }
         counts
+    }
+
+    /// The same for one color.
+    pub fn pile_icon_counts(&self, player: Player, color: Color) -> [usize; Icon::ALL.len()] {
+        let mut counts = [0; Icon::ALL.len()];
+        self.count_icons(player, color, &mut counts);
+        counts
+    }
+
+    fn count_icons(&self, player: Player, color: Color, counts: &mut [usize]) {
+        // Slots are top left, then bottom left, middle and right.
+        const ALL_SLOTS: &[usize] = &[0, 1, 2, 3];
+        let revealed: &[usize] = match self.splay(player, color) {
+            None => &[],
+            Some(Splay::Left) => &[3],
+            Some(Splay::Right) => &[0, 1],
+            Some(Splay::Up) => &[1, 2, 3],
+            Some(Splay::Aslant) => ALL_SLOTS,
+        };
+        let mut slots = ALL_SLOTS;
+        for card in self.cards(Zone::Pile(player, color)) {
+            let icons = &self.board_identity(card).def().icons;
+            for &slot in slots {
+                if let Some(icon) = icons[slot] {
+                    counts[icon as usize] += 1;
+                }
+            }
+            slots = revealed;
+            if slots.is_empty() {
+                break;
+            }
+        }
     }
 
     /// The front of a card on a board, which is always known.

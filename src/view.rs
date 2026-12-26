@@ -80,6 +80,12 @@ pub enum OptionView {
     Achieve(u8),
     Card(Front),
     Color(Color),
+    /// A value, or the number of an alternative.
+    Number(u8),
+    Player(Player),
+    Icon(Icon),
+    Special(Special),
+    Yes,
     /// Don't do it, or stop doing it.
     Decline,
 }
@@ -144,6 +150,11 @@ impl Game {
             Choice::Achieve(card) => OptionView::Achieve(card.age()),
             Choice::Card(card) => OptionView::Card(front(card)),
             Choice::Color(color) => OptionView::Color(color),
+            Choice::Number(n) => OptionView::Number(n),
+            Choice::Player(player) => OptionView::Player(player),
+            Choice::Icon(icon) => OptionView::Icon(icon),
+            Choice::Special(special) => OptionView::Special(special),
+            Choice::Yes => OptionView::Yes,
             Choice::Decline => OptionView::Decline,
         };
         let decision = self.decision();

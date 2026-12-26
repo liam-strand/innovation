@@ -25,7 +25,9 @@ mod prelude {
     pub use super::CardDef;
     pub use super::Effect::*;
     pub use crate::event::Do::*;
-    pub use crate::types::{Color::*, Icon::*, Special::*, Splay};
+    pub use crate::fx::{ALL, Side};
+    pub use crate::state::{Card, SpecialPlace};
+    pub use crate::types::{Color, Color::*, Icon, Icon::*, Special, Special::*, Splay};
 }
 
 /// Carries out an effect for one player.
@@ -67,6 +69,10 @@ pub struct CardDef {
 }
 
 impl CardDef {
+    pub fn id(&self) -> CardId {
+        CardId(self.number - 1)
+    }
+
     pub fn has(&self, icon: Icon) -> bool {
         self.icons.contains(&Some(icon))
     }

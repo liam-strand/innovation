@@ -127,6 +127,18 @@ impl Icon {
         Icon::Prosperity,
         Icon::Avatar,
     ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Icon::Authority => "authority",
+            Icon::Concept => "concept",
+            Icon::Health => "health",
+            Icon::Industry => "industry",
+            Icon::Efficiency => "efficiency",
+            Icon::Prosperity => "prosperity",
+            Icon::Avatar => "avatar",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

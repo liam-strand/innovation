@@ -4,6 +4,7 @@
 //! fail where writing can't.
 
 use crate::cards::CardId;
+use crate::decision::Choice;
 use crate::event::{Do, Place, Step};
 use crate::notation::ast;
 use crate::state::Zone;
@@ -55,6 +56,9 @@ pub fn zone(zone: Zone) -> ast::Zone {
 pub enum Wording {
     Verb(ast::Verb),
     TransferTo(ast::Place),
+    Give,
+    Take,
+    SelfExecute,
 }
 
 pub fn wording(how: Do) -> Wording {
@@ -65,6 +69,10 @@ pub fn wording(how: Do) -> Wording {
         Do::Return => ast::Verb::Return,
         Do::Junk => ast::Verb::Junk,
         Do::Achieve => ast::Verb::Achieve,
+        Do::Reveal => ast::Verb::Reveal,
+        Do::Give(_) => return Wording::Give,
+        Do::Take(_) => return Wording::Take,
+        Do::SelfExecute => return Wording::SelfExecute,
         Do::Transfer(place) => {
             let (player, zone) = match place {
                 Place::Hand(p) => (p, ast::Zone::Hand),
@@ -76,6 +84,18 @@ pub fn wording(how: Do) -> Wording {
                 zone: Some(zone),
             });
         }
+    })
+}
+
+/// How the notation writes a choice. `None` if what follows shows it instead.
+pub fn choice(choice: Choice) -> Option<ast::Choice> {
+    Some(match choice {
+        Choice::Color(color) => ast::Choice::Color(color),
+        Choice::Number(n) => ast::Choice::Number(n.into()),
+        Choice::Player(player) => ast::Choice::Player(seat(player)),
+        Choice::Icon(icon) => ast::Choice::Icon(icon.name().into()),
+        Choice::Yes => ast::Choice::Yes,
+        _ => return None,
     })
 }
 

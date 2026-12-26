@@ -1,15 +1,4 @@
-//! What each card does, worked out by hand from its printed text.
-
-mod common;
-
-use common::{end, from, one_line};
-
-/// Plays some moves from a position and compares where everything ends up.
-#[track_caller]
-fn check(position: &str, moves: &str, expected: &str) {
-    let log = from(position, moves);
-    assert_eq!(end(&log), one_line(expected), "\n{log}");
-}
+use crate::check;
 
 #[test]
 fn b001_archery() {

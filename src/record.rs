@@ -1,9 +1,10 @@
 //! Writes a game down in the notation.
 
-use crate::convert::{Wording, block_header, code, hidden, seat, wording};
+use crate::convert::{self, Wording, block_header, code, hidden, seat, wording};
 use crate::event::{Do, Event, Shown};
 use crate::game::{Game, Happened};
 use crate::notation::ast::*;
+use crate::state::SpecialPlace;
 use crate::types::{GameOver, Viewer};
 
 impl Game {
@@ -175,6 +176,13 @@ fn merge(last: &mut EffectKind, next: &EffectKind) -> bool {
             items.extend_from_slice(more);
             true
         }
+        (EffectKind::Exchange(mine, theirs), EffectKind::Exchange(more, others))
+            if theirs.is_empty() || more.is_empty() =>
+        {
+            mine.extend_from_slice(more);
+            theirs.extend_from_slice(others);
+            true
+        }
         _ => false,
     }
 }
@@ -189,19 +197,37 @@ pub(crate) fn simple(event: &Event, viewer: Viewer) -> Option<EffectKind> {
             match wording(*how) {
                 Wording::Verb(verb) => EffectKind::Cards(verb, items),
                 Wording::TransferTo(place) => EffectKind::Transfer(items, place),
+                Wording::Give => EffectKind::Exchange(items, Vec::new()),
+                Wording::Take => EffectKind::Exchange(Vec::new(), items),
+                Wording::SelfExecute => unreachable!("written as a dogma"),
             }
         }
         Event::Splay(color, splay) => EffectKind::Splay {
             board: None,
             color: *color,
-            splay: Some(*splay),
+            splay: *splay,
         },
-        Event::Claim(special) => {
-            let item = Item {
+        Event::JunkDeck(age) => EffectKind::JunkDeck(Back {
+            set: None,
+            age: *age,
+        }),
+        Event::Special(special, place) => {
+            let items = vec![Item {
                 thing: Thing::Special(special.name().into()),
                 source: None,
-            };
-            EffectKind::Cards(Verb::Achieve, vec![item])
+            }];
+            match place {
+                SpecialPlace::Claimed(_) => EffectKind::Cards(Verb::Achieve, items),
+                SpecialPlace::Junked => EffectKind::Cards(Verb::Junk, items),
+                SpecialPlace::Available => {
+                    let zone = Some(Zone::Available);
+                    EffectKind::Transfer(items, Place { player: None, zone })
+                }
+            }
+        }
+        Event::Choose(choice) => {
+            let choice = convert::choice(*choice).expect("only written choices are events");
+            EffectKind::Choose(vec![choice])
         }
         Event::Decline(_) => EffectKind::Decline,
         Event::Dogma(_) | Event::DogmaEnd | Event::Begin(..) | Event::End => return None,

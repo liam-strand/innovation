@@ -13,6 +13,9 @@ pub enum Said<'a> {
     Draw(&'a ast::Draw),
     Card(Verb, &'a Item),
     Transfer(&'a Item, ast::Place),
+    /// The two halves of an exchange.
+    Give(&'a Item),
+    Take(&'a Item),
     Dogma(&'a ast::Dogma),
     Aside(ast::Seat, &'a [Effect]),
     Other(&'a EffectKind),
@@ -24,6 +27,8 @@ impl fmt::Display for Said<'_> {
             Said::Draw(draw) => write!(f, "d{draw}"),
             Said::Card(verb, item) => write!(f, "{verb} {item}"),
             Said::Transfer(item, place) => write!(f, "> {item} {place}"),
+            Said::Give(item) => write!(f, "w {item} <>"),
+            Said::Take(item) => write!(f, "w <> {item}"),
             Said::Dogma(dogma) => write!(f, "x {}", dogma.card),
             Said::Aside(player, _) => write!(f, "{player}{{...}}"),
             Said::Other(kind) => write!(f, "{kind}"),
@@ -77,6 +82,10 @@ impl<'a> Log<'a> {
                 EffectKind::Draw(draw) => Said::Draw(draw),
                 EffectKind::Cards(verb, items) => Said::Card(*verb, &items[item]),
                 EffectKind::Transfer(items, place) => Said::Transfer(&items[item], *place),
+                EffectKind::Exchange(mine, _) if item < mine.len() => Said::Give(&mine[item]),
+                EffectKind::Exchange(mine, theirs) if !(mine.is_empty() && theirs.is_empty()) => {
+                    Said::Take(&theirs[item - mine.len()])
+                }
                 EffectKind::Dogma(dogma) => Said::Dogma(dogma),
                 EffectKind::Aside(player, effects) => Said::Aside(*player, effects),
                 other => Said::Other(other),
@@ -94,6 +103,7 @@ impl<'a> Log<'a> {
                 let effect = &rest[0];
                 let count = match &effect.kind {
                     EffectKind::Cards(_, items) | EffectKind::Transfer(items, _) => items.len(),
+                    EffectKind::Exchange(mine, theirs) => mine.len() + theirs.len(),
                     _ => 1,
                 };
                 *item += 1;

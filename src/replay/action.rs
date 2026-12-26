@@ -11,8 +11,8 @@ use crate::fx::{Fact, Stop};
 use crate::game::Game;
 use crate::notation::ast::{self, Back, CardCode, EffectKind, Item, Thing, Verb};
 use crate::record;
-use crate::state::Card;
-use crate::types::{Player, Viewer};
+use crate::state::{Card, SpecialPlace};
+use crate::types::{Player, Special, Viewer};
 
 /// Returns the game after the action, and whatever we couldn't verify.
 pub fn replay_action(
@@ -54,7 +54,7 @@ enum Found {
     Nothing(String),
 }
 
-impl<'a> Replayer<'a> {
+impl Replayer<'_> {
     /// Carries on from the choice of action until the action is over.
     fn run(&mut self) -> Checked {
         let mut checked = 0;
@@ -83,6 +83,7 @@ impl<'a> Replayer<'a> {
                     self.learn(card, Some(id))?;
                 }
                 Some(Stop::Illegal(why)) => return self.fail(why),
+                Some(Stop::Lost | Stop::DogmaComplete) => unreachable!("the rules catch these"),
             }
         }
     }
@@ -157,7 +158,7 @@ impl<'a> Replayer<'a> {
         match decision.purpose {
             Purpose::Card(how) => {
                 if let Some(item) = self.said_item(how) {
-                    match self.find(decision, item, Choice::Card)? {
+                    match self.find(decision, &item, Choice::Card)? {
                         Found::Option(option) => answer = Some(option),
                         Found::Learned => return Ok(()),
                         Found::Nothing(why) => doubt = Some(why),
@@ -174,6 +175,22 @@ impl<'a> Replayer<'a> {
                     }
                 }
             }
+            Purpose::Special => {
+                let special = self.said_special().map(|(special, _)| special);
+                answer = special.and_then(|s| decision.option(Choice::Special(s)));
+            }
+            Purpose::May
+            | Purpose::Value
+            | Purpose::Alternative
+            | Purpose::Color
+            | Purpose::Player
+            | Purpose::Icon => {
+                if let Some(Said::Other(EffectKind::Choose(said))) = self.log.peek() {
+                    let is_it =
+                        |o: &&Opt| convert::choice(o.choice).is_some_and(|c| said[..] == [c]);
+                    answer = decision.options.iter().find(is_it).copied();
+                }
+            }
             Purpose::Setup | Purpose::Action => {}
         }
         let who = decision.player;
@@ -182,6 +199,8 @@ impl<'a> Replayer<'a> {
                 Purpose::Card(how) => match wording(how) {
                     Wording::Verb(verb) => format!("choose a card for \"{verb}\""),
                     Wording::TransferTo(place) => format!("choose a card to transfer to {place}"),
+                    Wording::Give | Wording::Take => "choose a card to exchange".into(),
+                    Wording::SelfExecute => "choose a card to execute".into(),
                 },
                 _ => "choose".to_string(),
             };
@@ -225,7 +244,7 @@ impl<'a> Replayer<'a> {
             Thing::Card(code) => self.find_named(&options, *code),
             Thing::Hidden(back) if back.is_base() => {
                 let nth = item.source.as_ref().and_then(|s| s.nth);
-                self.find_hidden(&options, back.age, nth, who)
+                self.find_hidden(&options, back.age, nth)
             }
             thing => self.fail(format!("{thing} can't be replayed: give at least the age")),
         }
@@ -255,7 +274,6 @@ impl<'a> Replayer<'a> {
         options: &[(Opt, Card)],
         age: u8,
         nth: Option<u32>,
-        who: Player,
     ) -> Checked<Found> {
         let state = self.game.state();
         let mut same_age = options.iter().filter(|(_, c)| c.age() == age);
@@ -281,14 +299,23 @@ impl<'a> Replayer<'a> {
         if is_only_one || known.is_empty() {
             return Ok(Found::Option(option));
         }
-        if self.viewer.includes(who) {
+        let looker = state.zone_of(card).looker();
+        if looker.is_some_and(|p| self.viewer.includes(p)) {
             return self.fail(format!("the log has to say which {age} this is"));
         }
         // We knew some of these cards, but not which one was used.
+        let alike = |c| c == card || state.lookalikes(card).contains(&c);
+        let choosable: Vec<Opt> = options
+            .iter()
+            .filter(|&&(_, c)| alike(c))
+            .map(|o| o.0)
+            .collect();
+        let all_can_be = choosable.len() == state.lookalikes(card).len() + 1;
+        let sure = all_can_be && choosable.iter().all(|o| o.sure);
         for card in known {
             self.learn(card, None)?;
         }
-        Ok(Found::Learned)
+        Ok(Found::Option(Opt { sure, ..option }))
     }
 
     // ---- Learning what cards are ----
@@ -379,16 +406,22 @@ impl<'a> Replayer<'a> {
             (Event::Draw(card), Said::Draw(draw)) => {
                 is_back(draw.back, card) && draw.identity.is_none_or(|code| is_front(code, card))
             }
-            (Event::Move { how, card, .. }, _) => {
-                self.said_item(*how).is_some_and(|item| is_card(item, card))
-            }
+            (Event::Move { how, card, .. }, _) => self
+                .said_item(*how)
+                .is_some_and(|item| is_card(&item, card)),
             (Event::Reveal(card), Said::Card(Verb::Reveal, item)) => is_card(item, card),
-            (Event::Claim(special), Said::Card(Verb::Achieve, item)) => {
-                matches!(&item.thing, Thing::Special(name) if name == special.name())
+            (Event::Special(special, place), _) => {
+                let Some((said, verb)) = self.said_special() else {
+                    return false;
+                };
+                let wanted = match place {
+                    SpecialPlace::Claimed(_) => Some(Verb::Achieve),
+                    SpecialPlace::Junked => Some(Verb::Junk),
+                    SpecialPlace::Available => None,
+                };
+                said == *special && verb == wanted
             }
-            (Event::Splay(..) | Event::Decline(_), Said::Other(kind)) => {
-                record::simple(event, Viewer::Full).as_ref() == Some(kind)
-            }
+            (_, Said::Other(kind)) => record::simple(event, Viewer::Full).as_ref() == Some(kind),
             _ => false,
         }
     }
@@ -396,14 +429,35 @@ impl<'a> Replayer<'a> {
     // ---- Reading the log's next step ----
 
     /// The card that the log says this is done to next, if it does.
-    fn said_item(&self, how: Do) -> Option<&'a Item> {
+    fn said_item(&self, how: Do) -> Option<Item> {
         match (self.log.peek()?, wording(how)) {
-            (Said::Card(verb, item), Wording::Verb(wanted)) if verb == wanted => Some(item),
+            (Said::Card(verb, item), Wording::Verb(wanted)) if verb == wanted => Some(item.clone()),
             (Said::Transfer(item, place), Wording::TransferTo(wanted))
                 if self.is_place(place, wanted) =>
             {
-                Some(item)
+                Some(item.clone())
             }
+            (Said::Give(item), Wording::Give) | (Said::Take(item), Wording::Take) => {
+                Some(item.clone())
+            }
+            (Said::Dogma(dogma), Wording::SelfExecute) => Some(Item {
+                thing: Thing::Card(dogma.card),
+                source: None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The special achievement that the log's next step moves, and the verb. No
+    /// verb means it becomes available.
+    fn said_special(&self) -> Option<(Special, Option<Verb>)> {
+        let (item, verb) = match self.log.peek()? {
+            Said::Card(verb, item) => (item, Some(verb)),
+            Said::Transfer(item, place) if place.zone == Some(ast::Zone::Available) => (item, None),
+            _ => return None,
+        };
+        match &item.thing {
+            Thing::Special(name) => Some((Special::from_name(name)?, verb)),
             _ => None,
         }
     }
@@ -412,10 +466,13 @@ impl<'a> Replayer<'a> {
     fn said_id(&self) -> Checked<Option<CardId>> {
         let code = match self.log.peek() {
             Some(Said::Draw(draw)) => draw.identity,
-            Some(Said::Card(_, item) | Said::Transfer(item, _)) => match item.thing {
+            Some(
+                Said::Card(_, item) | Said::Transfer(item, _) | Said::Give(item) | Said::Take(item),
+            ) => match item.thing {
                 Thing::Card(code) => Some(code),
                 _ => None,
             },
+            Some(Said::Dogma(dogma)) => Some(dogma.card),
             _ => None,
         };
         code.map(card_id).transpose().map_err(at(self.log.pos()))

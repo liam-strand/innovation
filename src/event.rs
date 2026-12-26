@@ -1,7 +1,8 @@
 //! What happened, step by step. Events are what a log records.
 
 use crate::cards::CardId;
-use crate::state::{Card, Seen, Zone};
+use crate::decision::Choice;
+use crate::state::{Card, Seen, SpecialPlace, Zone};
 use crate::types::{Color, Player, Special, Splay};
 
 /// What to do with a card.
@@ -14,6 +15,13 @@ pub enum Do {
     Junk,
     Achieve,
     Transfer(Place),
+    /// Half of an exchange: a card of the player's own that goes here.
+    Give(Place),
+    /// The other half: a card the player gets in return, which goes here.
+    Take(Place),
+    /// Shows it to everyone, without moving it.
+    Reveal,
+    SelfExecute,
 }
 
 /// Where a card can be transferred to.
@@ -44,9 +52,14 @@ pub enum Event {
         from: Zone,
     },
     Reveal(Shown),
-    /// The executing player splayed a color on their own board.
-    Splay(Color, Splay),
-    Claim(Special),
+    /// The executing player splayed a color on their own board, or unsplayed it.
+    Splay(Color, Option<Splay>),
+    /// All cards in the deck of this age were junked.
+    JunkDeck(u8),
+    /// The special achievement was claimed, junked or made available again.
+    Special(Special, SpecialPlace),
+    /// The player chose something that what happens next may not show.
+    Choose(Choice),
     /// The player turned down something they could have done. Only the players
     /// in `Seen` can tell; for the rest, it may have been impossible.
     Decline(Seen),
@@ -75,7 +88,11 @@ impl Event {
     pub(crate) fn is_change(&self) -> bool {
         matches!(
             self,
-            Event::Draw(_) | Event::Move { .. } | Event::Splay(..) | Event::Claim(_)
+            Event::Draw(_)
+                | Event::Move { .. }
+                | Event::Splay(..)
+                | Event::JunkDeck(_)
+                | Event::Special(..)
         )
     }
 }
