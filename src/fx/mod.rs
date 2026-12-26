@@ -9,11 +9,15 @@
 //!
 //! This is the only code that changes the state while an effect is running.
 
-use crate::cards::{COUNT, CardDef, CardId, Color, Icon, MAX_AGE};
-use crate::event::{Event, Shown, Step};
-use crate::rules::{Action, GameOver};
-use crate::state::{Card, End, Player, Seen, Special, SpecialPlace, Splay, State, Zone};
-use std::ops::RangeInclusive;
+mod candidates;
+
+pub use candidates::Candidates;
+
+use crate::cards::{COUNT, CardDef, CardId, MAX_AGE};
+use crate::decision::{Choice, Decision, Opt, Purpose};
+use crate::event::{Do, Event, Place, Shown, Step};
+use crate::state::{Card, End, Seen, SpecialPlace, State, Zone};
+use crate::types::{Color, GameOver, Icon, Player, Reason, Special, Splay};
 
 pub type Flow<T = ()> = Result<T, Stop>;
 
@@ -29,68 +33,14 @@ pub enum Stop {
     Illegal(String),
 }
 
-/// A choice a player has to make.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Decision {
-    pub player: Player,
-    pub purpose: Purpose,
-    /// Never empty.
-    pub options: Vec<Opt>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Purpose {
-    /// Which of the two starting cards to meld.
-    Setup,
-    /// What to spend an action on.
-    Action,
-    /// Which card to do this to.
-    Card(Do),
-    /// Which color to splay this way.
-    Splay(Splay),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Opt {
-    pub choice: Choice,
-    /// False if the choice might turn out to be illegal, because it depends on
-    /// a card we can't identify. Always true in a game that isn't a replay.
-    pub sure: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Choice {
-    /// Take the Draw action.
-    Draw,
-    /// Take the Dogma action with this top card.
-    Dogma(Card),
-    /// Take the Achieve action.
-    Achieve(Card),
-    /// This card: to meld as an action, or for whatever the effect is about.
-    Card(Card),
-    Color(Color),
-    /// Don't do it, or stop doing it.
-    Decline,
-}
-
-/// What to do with a card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Do {
-    Meld,
-    Tuck,
-    Score,
-    Return,
-    Junk,
-    Achieve,
-    Transfer(Place),
-}
-
-/// Where a card can be transferred to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
-    Hand(Player),
-    Score(Player),
-    Board(Player),
+/// Something a log tells us about a card's front.
+#[derive(Clone, Copy, Debug)]
+pub struct Fact {
+    /// We learn it once this many events have happened in the action.
+    pub at: usize,
+    pub card: Card,
+    /// `None` means we lost track of which card it is.
+    pub id: Option<CardId>,
 }
 
 pub struct Fx<'a> {
@@ -98,27 +48,27 @@ pub struct Fx<'a> {
     pub(crate) events: Vec<Event>,
     /// The player carrying out the effect ("you" on the card).
     pub(crate) me: Player,
-    /// The player who issued the demand ("I" on the card).
-    pub(crate) demander: Option<Player>,
     /// Whether a demand of the current dogma has transferred any card.
     pub(crate) demand_transferred: bool,
-    /// Whether anything has changed since this was last reset.
-    pub(crate) changed: bool,
-    action: &'a Action,
+    /// The player who issued the demand ("I" on the card).
+    demander: Option<Player>,
+    /// The choices made so far.
+    answers: &'a [Choice],
     answers_used: usize,
+    facts: &'a [Fact],
 }
 
 impl<'a> Fx<'a> {
-    pub(crate) fn new(action: &'a Action) -> Fx<'a> {
+    pub(crate) fn new(start: State, answers: &'a [Choice], facts: &'a [Fact]) -> Fx<'a> {
         Fx {
-            state: action.start,
+            state: start,
             events: Vec::new(),
-            me: action.start.turn,
-            demander: None,
+            me: start.turn(),
             demand_transferred: false,
-            changed: false,
-            action,
+            demander: None,
+            answers,
             answers_used: 0,
+            facts,
         }
     }
 
@@ -144,32 +94,14 @@ impl<'a> Fx<'a> {
         }
     }
 
-    /// The cards in the player's hand.
+    /// The cards in the player's own hand.
     pub fn hand(&self) -> Candidates {
-        self.candidates(self.state.cards(self.me.hand()), true)
-    }
-
-    /// The top cards on the player's board.
-    pub fn top_cards(&self) -> Candidates {
-        self.candidates(self.state.tops(self.me), false)
+        self.me().hand()
     }
 
     /// The standard achievements nobody has claimed.
     pub fn available(&self) -> Candidates {
-        self.candidates(self.state.cards(Zone::Available), true)
-    }
-
-    fn candidates(&self, cards: impl Iterator<Item = Card>, face_down: bool) -> Candidates {
-        let candidate = |card| Candidate {
-            card,
-            def: self.state.identity(card).map(CardId::def),
-            sure: true,
-        };
-        Candidates {
-            cards: cards.map(candidate).collect(),
-            face_down,
-            private: false,
-        }
+        Candidates::face_down(&self.state, self.state.cards(Zone::Available))
     }
 
     /// What is printed on a card.
@@ -188,19 +120,14 @@ impl<'a> Fx<'a> {
     /// Does something with one of the cards; the player chooses which. Nothing
     /// happens if there are none.
     pub fn must(&mut self, how: Do, from: Candidates) -> Flow<Option<Card>> {
-        let mut options = from.options();
-        match from.cards[..] {
-            [] => return Ok(None),
-            [
-                Candidate {
-                    card, sure: true, ..
-                },
-            ] => {
-                self.put(how, card)?;
-                return Ok(Some(card));
-            }
-            _ => {}
+        if from.is_empty() {
+            return Ok(None);
         }
+        if let Some(card) = from.only_one() {
+            self.put(how, card)?;
+            return Ok(Some(card));
+        }
+        let mut options = from.options();
         if !options.iter().any(|o| o.sure) {
             // As far as we can tell, they may have had nothing suitable.
             options.push(Opt {
@@ -208,19 +135,13 @@ impl<'a> Fx<'a> {
                 sure: false,
             });
         }
-        match self.ask(self.me, Purpose::Card(how), options)? {
-            Choice::Card(card) => {
-                self.put(how, card)?;
-                Ok(Some(card))
-            }
-            _ => Ok(None),
-        }
+        self.choose(how, options)
     }
 
     /// "You may": like [`Fx::must`], but the player can decline.
     pub fn may(&mut self, how: Do, from: Candidates) -> Flow<Option<Card>> {
         let seen_by = from.eligibility_seen_by(self.me);
-        let any = !from.cards.is_empty();
+        let any = !from.is_empty();
         let card = self.may_quietly(how, from)?;
         if any && card.is_none() {
             self.emit(Event::Decline(seen_by))?;
@@ -230,21 +151,21 @@ impl<'a> Fx<'a> {
 
     /// "You may": without a trace if the player declines.
     fn may_quietly(&mut self, how: Do, from: Candidates) -> Flow<Option<Card>> {
-        let mut options = from.options();
-        if options.is_empty() {
+        if from.is_empty() {
             return Ok(None);
         }
-        options.push(Opt {
-            choice: Choice::Decline,
-            sure: true,
-        });
-        match self.ask(self.me, Purpose::Card(how), options)? {
-            Choice::Card(card) => {
-                self.put(how, card)?;
-                Ok(Some(card))
-            }
-            _ => Ok(None),
+        let mut options = from.options();
+        options.push(Opt::sure(Choice::Decline));
+        self.choose(how, options)
+    }
+
+    /// Lets the player choose, and does it unless they decline.
+    fn choose(&mut self, how: Do, options: Vec<Opt>) -> Flow<Option<Card>> {
+        let choice = self.ask(self.me, Purpose::Card(how), options)?;
+        if let Some(card) = choice.card() {
+            self.put(how, card)?;
         }
+        Ok(choice.card())
     }
 
     /// "You may ... up to `n` cards", one at a time until the player stops.
@@ -254,15 +175,7 @@ impl<'a> Fx<'a> {
         how: Do,
         from: impl Fn(&Fx) -> Candidates,
     ) -> Flow<Vec<Card>> {
-        let mut done = Vec::new();
-        done.extend(self.may(how, from(self))?);
-        while !done.is_empty() && done.len() < n {
-            match self.may_quietly(how, from(self))? {
-                Some(card) => done.push(card),
-                None => break,
-            }
-        }
-        Ok(done)
+        self.may_several(n, how, from, Self::may_quietly)
     }
 
     /// "You may ... any number of cards".
@@ -278,13 +191,25 @@ impl<'a> Fx<'a> {
         how: Do,
         from: impl Fn(&Fx) -> Candidates,
     ) -> Flow<Vec<Card>> {
+        self.may_several(n, how, from, Self::must)
+    }
+
+    /// The player may decline the first card; `and_then` handles the others.
+    fn may_several(
+        &mut self,
+        n: usize,
+        how: Do,
+        from: impl Fn(&Fx) -> Candidates,
+        and_then: impl Fn(&mut Self, Do, Candidates) -> Flow<Option<Card>>,
+    ) -> Flow<Vec<Card>> {
         let mut done = Vec::new();
-        done.extend(self.may(how, from(self))?);
-        while !done.is_empty() && done.len() < n {
-            match self.must(how, from(self))? {
-                Some(card) => done.push(card),
-                None => break,
+        let mut next = self.may(how, from(self))?;
+        while let Some(card) = next {
+            done.push(card);
+            if done.len() == n {
+                break;
             }
+            next = and_then(self, how, from(self))?;
         }
         Ok(done)
     }
@@ -318,7 +243,10 @@ impl<'a> Fx<'a> {
     pub fn draw(&mut self, age: u8) -> Flow<Card> {
         let top = (age.max(1)..=MAX_AGE).find_map(|a| self.state.first(Zone::Deck(a)));
         let Some(card) = top else {
-            return Err(Stop::Over(GameOver::by_score(&self.state)));
+            return Err(Stop::Over(GameOver {
+                winner: self.state.leader_by_score(),
+                reason: Reason::Score,
+            }));
         };
         self.state.move_card(card, self.me.hand(), End::Back);
         self.emit(Event::Draw(self.shown(card)))?;
@@ -346,14 +274,12 @@ impl<'a> Fx<'a> {
     /// way aren't offered.
     pub fn may_splay(&mut self, colors: &[Color], splay: Splay) -> Flow<Option<Color>> {
         let can = |c: &&Color| self.state.can_splay(self.me, **c, splay);
-        let mut options: Vec<_> = (colors.iter().filter(can))
-            .map(|&c| Choice::Color(c))
-            .collect();
+        let option = |&c: &Color| Opt::sure(Choice::Color(c));
+        let mut options: Vec<Opt> = colors.iter().filter(can).map(option).collect();
         if options.is_empty() {
             return Ok(None);
         }
-        options.push(Choice::Decline);
-        let options = options.into_iter().map(Opt::sure).collect();
+        options.push(Opt::sure(Choice::Decline));
         match self.ask(self.me, Purpose::Splay(splay), options)? {
             Choice::Color(color) => {
                 self.state.set_splay(self.me, color, Some(splay));
@@ -385,44 +311,50 @@ impl<'a> Fx<'a> {
         purpose: Purpose,
         options: Vec<Opt>,
     ) -> Flow<Choice> {
-        match self.action.answers.get(self.answers_used) {
-            None => Err(Stop::Decide(Decision {
-                player,
-                purpose,
-                options,
-            })),
-            Some(&choice) if options.iter().any(|o| o.choice == choice) => {
-                self.answers_used += 1;
-                Ok(choice)
-            }
-            Some(choice) => Err(Stop::Illegal(format!("{choice:?} isn't a legal choice"))),
+        let decision = Decision {
+            player,
+            purpose,
+            options,
+        };
+        let Some(&choice) = self.answers.get(self.answers_used) else {
+            return Err(Stop::Decide(decision));
+        };
+        if decision.option(choice).is_none() {
+            return Err(Stop::Illegal(format!("{choice:?} isn't a legal choice")));
         }
+        self.answers_used += 1;
+        Ok(choice)
     }
 
     pub(crate) fn emit(&mut self, event: Event) -> Flow {
-        self.changed |= event.is_change();
         self.events.push(event);
         self.learn()
     }
 
-    /// Runs `body` as one step by `player`.
+    /// Runs `body` as one step by `player`. A demand is issued by whoever was
+    /// acting before. Returns whether the step changed anything.
     pub(crate) fn step(
         &mut self,
         player: Player,
         step: Step,
         body: impl FnOnce(&mut Fx) -> Flow,
-    ) -> Flow {
-        let before = std::mem::replace(&mut self.me, player);
+    ) -> Flow<bool> {
+        let (me, demander) = (self.me, self.demander);
+        let begin = self.events.len();
+        if let Step::Demand(_) = step {
+            self.demander = Some(me);
+        }
+        self.me = player;
         self.emit(Event::Begin(player, step))?;
         body(self)?;
         self.emit(Event::End)?;
-        self.me = before;
-        Ok(())
+        (self.me, self.demander) = (me, demander);
+        Ok(self.events[begin..].iter().any(Event::is_change))
     }
 
     /// Takes in whatever a log has told us about cards at this point.
     pub(crate) fn learn(&mut self) -> Flow {
-        for fact in &self.action.facts {
+        for fact in self.facts {
             if fact.at != self.events.len() {
                 continue;
             }
@@ -467,12 +399,6 @@ fn describe(zone: Zone) -> String {
     }
 }
 
-impl Opt {
-    pub(crate) fn sure(choice: Choice) -> Opt {
-        Opt { choice, sure: true }
-    }
-}
-
 /// A player, as effects see them.
 #[derive(Clone, Copy)]
 pub struct Seat<'a> {
@@ -494,130 +420,27 @@ impl Seat<'_> {
         self.state.len(Zone::Pile(self.player, color))
     }
 
-    pub fn hand(&self) -> Place {
+    /// The cards in their hand.
+    pub fn hand(&self) -> Candidates {
+        Candidates::face_down(self.state, self.state.cards(self.player.hand()))
+    }
+
+    /// The top cards on their board.
+    pub fn top_cards(&self) -> Candidates {
+        Candidates::face_up(self.state, self.state.tops(self.player))
+    }
+
+    // Places to transfer a card to.
+
+    pub fn to_hand(self) -> Place {
         Place::Hand(self.player)
     }
 
-    pub fn score(&self) -> Place {
+    pub fn to_score(self) -> Place {
         Place::Score(self.player)
     }
 
-    pub fn board(&self) -> Place {
+    pub fn to_board(self) -> Place {
         Place::Board(self.player)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Candidate {
-    card: Card,
-    def: Option<&'static CardDef>,
-    /// Whether it certainly qualifies.
-    sure: bool,
-}
-
-/// Cards that an effect could apply to.
-pub struct Candidates {
-    cards: Vec<Candidate>,
-    face_down: bool,
-    /// Whether what qualifies depends on the fronts of face-down cards.
-    private: bool,
-}
-
-impl Candidates {
-    /// Those whose printed side passes a test.
-    pub fn filter(mut self, test: impl Fn(&CardDef) -> bool) -> Candidates {
-        self.cards.retain_mut(|c| match c.def {
-            Some(def) => test(def),
-            None => {
-                c.sure = false;
-                true
-            }
-        });
-        self.private |= self.face_down;
-        self
-    }
-
-    pub fn with(self, icon: Icon) -> Candidates {
-        self.filter(|c| c.has(icon))
-    }
-
-    pub fn ages(mut self, ages: RangeInclusive<u8>) -> Candidates {
-        self.cards.retain(|c| ages.contains(&c.card.age()));
-        self
-    }
-
-    pub fn highest(self) -> Candidates {
-        self.extreme(|a, b| a > b)
-    }
-
-    pub fn lowest(self) -> Candidates {
-        self.extreme(|a, b| a < b)
-    }
-
-    fn extreme(mut self, beats: impl Fn(u8, u8) -> bool) -> Candidates {
-        let all = self.cards.clone();
-        let beaten_by = |c: &Candidate, sure: bool| {
-            (all.iter()).any(|o| o.sure == sure && beats(o.card.age(), c.card.age()))
-        };
-        self.cards.retain(|c| !beaten_by(c, true));
-        for c in &mut self.cards {
-            c.sure &= !beaten_by(c, false);
-        }
-        self
-    }
-
-    fn options(&self) -> Vec<Opt> {
-        let option = |c: &Candidate| Opt {
-            choice: Choice::Card(c.card),
-            sure: c.sure,
-        };
-        self.cards.iter().map(option).collect()
-    }
-
-    /// Who can tell that the player could have done this.
-    fn eligibility_seen_by(&self, player: Player) -> Seen {
-        match self.private {
-            true => Seen::player(player),
-            false => Seen::EVERYONE,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Cards given as an age and, if we know what the card is, its number.
-    fn candidates(cards: &[(u8, Option<u16>)]) -> Candidates {
-        let card = |&(age, number): &(u8, Option<u16>)| Candidate {
-            card: Card(if age == 1 { 0 } else { 10 * age - 5 }),
-            def: number.map(|n| CardId::from_number(n).unwrap().def()),
-            sure: true,
-        };
-        Candidates {
-            cards: cards.iter().map(card).collect(),
-            face_down: true,
-            private: false,
-        }
-    }
-
-    fn ages(c: Candidates) -> Vec<(u8, bool)> {
-        c.cards.iter().map(|c| (c.card.age(), c.sure)).collect()
-    }
-
-    #[test]
-    fn highest_and_lowest_allow_for_unknown_cards() {
-        let hand = || candidates(&[(1, None), (2, Some(16)), (3, None), (3, None)]);
-        assert_eq!(ages(hand().highest()), [(3, true), (3, true)]);
-        assert_eq!(ages(hand().lowest()), [(1, true)]);
-        // Construction has authority. The 3s might too, and would beat it; the
-        // 1 can't be the highest either way.
-        let highest = hand().with(Icon::Authority).highest();
-        assert_eq!(ages(highest), [(2, false), (3, false), (3, false)]);
-        let lowest = hand().with(Icon::Authority).lowest();
-        assert_eq!(ages(lowest), [(1, false), (2, false)]);
-        // It has no prosperity, which leaves the unknown ones.
-        let highest = hand().with(Icon::Prosperity).highest();
-        assert_eq!(ages(highest), [(1, false), (3, false), (3, false)]);
     }
 }

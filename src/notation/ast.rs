@@ -3,8 +3,7 @@
 //! It covers the whole notation, including the expansions the engine doesn't
 //! know yet. Printing a tree gives it back in a tidy layout.
 
-use crate::cards::Color;
-use crate::state::Splay;
+use crate::types::{Color, Reason, Splay};
 
 /// Where in the text something was written, for error messages. All positions
 /// are equal, so trees compare by content.
@@ -79,7 +78,8 @@ pub enum ActionKind {
     Draw(Draw),
     /// A draw that karma replaced by something else.
     ReplacedDraw,
-    Meld(CardCode, Option<Source>),
+    /// Always a [`Thing::Card`].
+    Meld(Item),
     Achieve(Item),
     Dogma(Dogma),
     Decree(String),
@@ -238,27 +238,17 @@ pub enum Zone {
     Deck,
 }
 
-impl Zone {
-    pub const ALL: [(Zone, &str); 11] = [
-        (Zone::Hand, "hand"),
-        (Zone::Score, "score"),
-        (Zone::Board, "board"),
-        (Zone::Achievements, "achievements"),
-        (Zone::Forecast, "forecast"),
-        (Zone::Safe, "safe"),
-        (Zone::Display, "display"),
-        (Zone::Museum, "museum"),
-        (Zone::Available, "available"),
-        (Zone::Junk, "junk"),
-        (Zone::Deck, "deck"),
-    ];
-}
-
 /// The back of a card: its age, and its set if it isn't from the base set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Back {
     pub set: Option<Set>,
     pub age: u8,
+}
+
+impl Back {
+    pub fn is_base(self) -> bool {
+        self.set.is_none_or(|set| set == Set::Base)
+    }
 }
 
 /// B001
@@ -288,14 +278,6 @@ pub struct GameResult {
     pub winners: Vec<Seat>,
     pub reason: Option<Reason>,
     pub pos: Pos,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
-    Achievements,
-    Score,
-    Effect,
-    Elimination,
 }
 
 #[derive(Clone, Debug, PartialEq)]

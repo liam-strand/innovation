@@ -4,6 +4,7 @@
 //! [`CardId`]s that point here.
 
 use crate::fx::{Flow, Fx};
+use crate::types::{Color, Icon};
 use std::fmt;
 
 mod age01;
@@ -19,63 +20,18 @@ mod age10;
 mod age11;
 
 /// Everything a file of card definitions needs.
+#[allow(unused_imports)]
 mod prelude {
     pub use super::CardDef;
-    pub use super::Color::*;
     pub use super::Effect::*;
-    pub use super::Icon::*;
-    #[allow(unused_imports)]
-    pub use crate::fx::Do::*;
-    #[allow(unused_imports)]
-    pub use crate::state::{Special::*, Splay};
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Color {
-    Red,
-    Yellow,
-    Green,
-    Blue,
-    Purple,
-}
-
-impl Color {
-    pub const ALL: [Color; 5] = [
-        Color::Red,
-        Color::Yellow,
-        Color::Green,
-        Color::Blue,
-        Color::Purple,
-    ];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Icon {
-    Authority,
-    Concept,
-    Health,
-    Industry,
-    Efficiency,
-    Prosperity,
-    Avatar,
-}
-
-impl Icon {
-    pub const ALL: [Icon; 7] = [
-        Icon::Authority,
-        Icon::Concept,
-        Icon::Health,
-        Icon::Industry,
-        Icon::Efficiency,
-        Icon::Prosperity,
-        Icon::Avatar,
-    ];
+    pub use crate::event::Do::*;
+    pub use crate::types::{Color::*, Icon::*, Special::*, Splay};
 }
 
 /// Carries out an effect for one player.
-pub type Run = fn(&mut Fx) -> Flow;
+pub(crate) type Run = fn(&mut Fx) -> Flow;
 
-pub enum Effect {
+pub(crate) enum Effect {
     /// Shared with every player who has enough of the featured icon.
     Normal(Run),
     /// "I demand": carried out by each vulnerable opponent.
@@ -107,7 +63,7 @@ pub struct CardDef {
     /// Top left, then bottom left, middle and right. `None` is the picture.
     pub icons: [Option<Icon>; 4],
     pub featured: Icon,
-    pub effects: &'static [Effect],
+    pub(crate) effects: &'static [Effect],
 }
 
 impl CardDef {

@@ -1,24 +1,13 @@
 //! The rules around the cards, hidden information, and error messages.
 
+mod common;
+
+use common::{end, from, ok};
 use innovation::cards::CardId;
-use innovation::game::Game;
 use innovation::notation::{ast::Document, parse};
-use innovation::replay::{Replay, replay};
-use innovation::state::{Player, Special, Viewer};
+use innovation::replay::replay;
 use innovation::view::{Front, OptionView};
-
-fn from(position: &str, moves: &str) -> String {
-    format!("[Position \"{position}\"]\n{moves}\n")
-}
-
-fn ok(log: &str) -> Replay {
-    replay(log).unwrap_or_else(|e| panic!("{e}\n{log}"))
-}
-
-fn end(log: &str) -> String {
-    let position = ok(log).game.position(Viewer::Full).to_string();
-    position.split_whitespace().collect::<Vec<_>>().join(" ")
-}
+use innovation::{Game, Player, Special, Viewer};
 
 #[track_caller]
 fn fails(log: &str, message: &str) {
@@ -99,6 +88,22 @@ fn achieving_needs_points_and_a_top_card() {
     fails(
         &from(&position("R:B016", "5,4"), "5.p1 a 2"),
         "there is no 2 to choose here",
+    );
+}
+
+#[test]
+fn a_written_source_has_to_be_where_the_card_is() {
+    let position = "5.p1 p1 [R:B001] hand(1,1) score(5) p2 [] shared available(1,3)";
+    ok(&from(position, "5.p1 a 1@available"));
+    fails(
+        &from(position, "5.p1 a 1@hand"),
+        "the card doesn't come from hand",
+    );
+    let position = "5.p1 p1 [Y:B004] hand(1,B012) p2 []";
+    ok(&from(position, "5.p1 x B004 1:p1{r 1@hand:1; d2; s 2}"));
+    fails(
+        &from(position, "5.p1 x B004 1:p1{r 1@hand:3; d2; s 2}"),
+        "card 3 can't be chosen here",
     );
 }
 

@@ -2,9 +2,9 @@
 
 use innovation::bot::random_game;
 use innovation::cards::CardId;
-use innovation::game::Game;
 use innovation::replay::replay;
-use innovation::state::{Player, Viewer, Zone};
+use innovation::state::Zone;
+use innovation::{Color, Game, Player, Viewer};
 use std::collections::HashSet;
 
 fn viewers(players: u8) -> Vec<Viewer> {
@@ -20,7 +20,7 @@ fn check_cards(game: &Game) {
     for i in 1..=state.player_count() {
         let p = Player::from_seat(i).unwrap();
         zones.extend([Zone::Hand(p), Zone::Score(p), Zone::Achievements(p)]);
-        zones.extend(innovation::cards::Color::ALL.map(|c| Zone::Pile(p, c)));
+        zones.extend(Color::ALL.map(|c| Zone::Pile(p, c)));
     }
     let cards = zones.iter().flat_map(|&z| state.cards(z));
     let fronts: HashSet<CardId> = cards.map(|c| state.identity(c).unwrap()).collect();

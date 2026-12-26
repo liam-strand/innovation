@@ -3,8 +3,8 @@
 //! `tests/grammar.rs` checks that it accepts exactly what the grammar does.
 
 use super::ast::*;
-use crate::cards::Color;
-use crate::state::Splay;
+use super::symbols::{COLORS, REASONS, SETS, SPLAYS, VERBS, ZONES};
+use crate::types::{Color, Splay};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,13 +155,42 @@ impl Parser<'_> {
         result
     }
 
+    /// Eats whichever of these comes next.
+    fn one_of<T: Copy>(
+        &mut self,
+        table: &[(T, &'static str)],
+        expected: &'static str,
+    ) -> Parsed<T> {
+        match table.iter().find(|(_, spelling)| self.eat(spelling)) {
+            Some(&(value, _)) => Ok(value),
+            None => self.fail(expected),
+        }
+    }
+
+    /// At least one character that passes the test.
+    fn word(&mut self, test: impl Fn(u8) -> bool, expected: &'static str) -> Parsed<String> {
+        let word = self.while_(test).to_string();
+        match word.is_empty() {
+            true => self.fail(expected),
+            false => Ok(word),
+        }
+    }
+
+    /// Skips optional space, but only if what comes after it passes the test.
+    /// Says whether it did.
+    fn space_before(&mut self, test: impl Fn(&Self) -> bool) -> bool {
+        let start = self.at;
+        self.space();
+        let found = test(self);
+        if !found {
+            self.at = start;
+        }
+        found
+    }
+
     /// `S? token`, or nothing at all.
     fn space_then(&mut self, token: &str) -> bool {
-        self.attempt(|p| {
-            p.space();
-            p.expect(token, "")
-        })
-        .is_some()
+        self.space_before(|p| p.text[p.at..].starts_with(token)) && self.eat(token)
     }
 
     /// `rule ( S? separator S? rule )*`
@@ -220,10 +249,7 @@ impl Parser<'_> {
 
     fn tag(&mut self) -> Parsed<Tag> {
         self.expect("[", "a tag")?;
-        let name = self.while_(|c| c.is_ascii_alphabetic()).to_string();
-        if name.is_empty() {
-            return self.fail("a tag name");
-        }
+        let name = self.word(|c| c.is_ascii_alphabetic(), "a tag name")?;
         self.need_space()?;
         self.expect("\"", "a quoted value")?;
         let Some(end) = self.text[self.at..].find('"') else {
@@ -306,41 +332,34 @@ impl Parser<'_> {
 
     fn action(&mut self) -> Parsed<Action> {
         let pos = self.pos();
-        self.at += 1;
-        let kind = match self.text.as_bytes().get(pos.0) {
-            Some(b'd') => {
-                self.space();
-                match self.peek() {
-                    b'{' => ActionKind::ReplacedDraw,
-                    _ => ActionKind::Draw(self.draw()?),
-                }
-            }
-            Some(b'm') => {
-                self.space();
-                ActionKind::Meld(self.card()?, self.source()?)
-            }
-            Some(b'a') => {
-                self.space();
-                ActionKind::Achieve(self.item()?)
-            }
-            Some(b'x') => {
-                self.space();
-                ActionKind::Dogma(self.execution()?)
-            }
-            Some(b'i') => {
-                self.space();
-                ActionKind::Decree(self.special()?)
-            }
-            Some(b'~') => ActionKind::Ext(self.ext()?),
-            _ => {
-                self.at = pos.0;
-                return self.fail("an action");
-            }
-        };
+        let kind = self.action_kind()?;
         Ok(Action {
             kind,
             triggered: self.maybe_triggered()?,
             pos,
+        })
+    }
+
+    fn action_kind(&mut self) -> Parsed<ActionKind> {
+        if self.eat("~") {
+            return self.ext().map(ActionKind::Ext);
+        }
+        let letter = self.peek();
+        if !b"dmaxi".contains(&letter) {
+            return self.fail("an action");
+        }
+        self.at += 1;
+        self.space();
+        Ok(match letter {
+            b'd' if self.peek() == b'{' => ActionKind::ReplacedDraw,
+            b'd' => ActionKind::Draw(self.draw()?),
+            b'm' => ActionKind::Meld(Item {
+                thing: Thing::Card(self.card()?),
+                source: self.source()?,
+            }),
+            b'a' => ActionKind::Achieve(self.item()?),
+            b'x' => ActionKind::Dogma(self.execution()?),
+            _ => ActionKind::Decree(self.special()?),
         })
     }
 
@@ -357,13 +376,10 @@ impl Parser<'_> {
     }
 
     fn maybe_triggered(&mut self) -> Parsed<Option<Vec<Effect>>> {
-        let start = self.at;
-        self.space();
-        if self.peek() == b'{' {
-            return self.triggered().map(Some);
+        match self.space_before(|p| p.peek() == b'{') {
+            true => self.triggered().map(Some),
+            false => Ok(None),
         }
-        self.at = start;
-        Ok(None)
     }
 
     // ---- Dogma ----
@@ -381,15 +397,10 @@ impl Parser<'_> {
             self.space();
             self.expect(")", "\";\" or \")\"")?;
         }
-        loop {
-            let start = self.at;
-            self.space();
-            if !self.at_block() {
-                self.at = start;
-                return Ok(dogma);
-            }
+        while self.space_before(Self::at_block) {
             dogma.blocks.push(self.block()?);
         }
+        Ok(dogma)
     }
 
     fn modifier(&mut self) -> Parsed<Modifier> {
@@ -458,37 +469,34 @@ impl Parser<'_> {
 
     fn effect(&mut self) -> Parsed<Effect> {
         let pos = self.pos();
+        let kind = self.effect_kind()?;
+        Ok(Effect { kind, pos })
+    }
+
+    fn effect_kind(&mut self) -> Parsed<EffectKind> {
         if self.peek() == b'p' {
-            let player = self.player()?;
-            let kind = EffectKind::Aside(player, self.triggered()?);
-            return Ok(Effect { kind, pos });
+            return Ok(EffectKind::Aside(self.player()?, self.triggered()?));
+        }
+        if self.eat("-") {
+            return Ok(EffectKind::Decline);
+        }
+        if self.eat("~") {
+            return self.ext().map(EffectKind::Ext);
+        }
+        if let Ok(verb) = self.one_of(&VERBS, "") {
+            self.space();
+            return self.cards(verb);
         }
         let letter = self.peek();
-        if !b"dumtsrvfgayzjwkcnxo>-~".contains(&letter) {
+        if !b"duz>wkcnxo".contains(&letter) {
             return self.fail("an effect");
         }
         self.at += 1;
-        if letter != b'-' && letter != b'~' {
-            self.space();
-        }
-        let kind = match letter {
+        self.space();
+        Ok(match letter {
             b'd' => EffectKind::Draw(self.draw()?),
             b'u' => EffectKind::Dig(self.draw()?),
-            b'm' => EffectKind::Cards(Verb::Meld, self.items()?),
-            b't' => EffectKind::Cards(Verb::Tuck, self.items()?),
-            b's' => EffectKind::Cards(Verb::Score, self.items()?),
-            b'r' => EffectKind::Cards(Verb::Return, self.items()?),
-            b'v' => EffectKind::Cards(Verb::Reveal, self.items()?),
-            b'f' => EffectKind::Cards(Verb::Foreshadow, self.items()?),
-            b'g' => EffectKind::Cards(Verb::Safeguard, self.items()?),
-            b'a' => EffectKind::Cards(Verb::Achieve, vec![self.item()?]),
-            b'y' => EffectKind::Cards(Verb::Parley, vec![self.item()?]),
             b'z' => EffectKind::Seize(self.card()?),
-            b'j' if self.eat("deck") => {
-                self.space();
-                EffectKind::JunkDeck(self.back()?)
-            }
-            b'j' => EffectKind::Cards(Verb::Junk, self.items()?),
             b'>' => {
                 let items = self.items()?;
                 self.need_space()?;
@@ -513,11 +521,21 @@ impl Parser<'_> {
             b'n' if self.eat("lose") => EffectKind::Coin(false),
             b'n' => return self.fail("\"win\" or \"lose\""),
             b'x' => EffectKind::Dogma(self.execution()?),
-            b'o' => EffectKind::Promote(self.execution()?),
-            b'-' => EffectKind::Decline,
-            _ => EffectKind::Ext(self.ext()?),
+            _ => EffectKind::Promote(self.execution()?),
+        })
+    }
+
+    /// The part after the verb.
+    fn cards(&mut self, verb: Verb) -> Parsed<EffectKind> {
+        if verb == Verb::Junk && self.eat("deck") {
+            self.space();
+            return self.back().map(EffectKind::JunkDeck);
+        }
+        let items = match verb {
+            Verb::Achieve | Verb::Parley => vec![self.item()?],
+            _ => self.items()?,
         };
-        Ok(Effect { kind, pos })
+        Ok(EffectKind::Cards(verb, items))
     }
 
     fn draw(&mut self) -> Parsed<Draw> {
@@ -561,11 +579,8 @@ impl Parser<'_> {
         match self.peek() {
             b':' => {
                 self.at += 1;
-                let name = self.while_(|c| c.is_ascii_lowercase()).to_string();
-                match name.is_empty() {
-                    true => self.fail("an icon name"),
-                    false => Ok(Choice::Icon(name)),
-                }
+                let name = self.word(|c| c.is_ascii_lowercase(), "an icon name")?;
+                Ok(Choice::Icon(name))
             }
             b'0'..=b'9' => Ok(Choice::Number(self.number()?)),
             b'p' => self.player().map(Choice::Player),
@@ -581,10 +596,7 @@ impl Parser<'_> {
 
     /// The part after the `~`.
     fn ext(&mut self) -> Parsed<Ext> {
-        let keyword = self.while_(|c| c.is_ascii_lowercase()).to_string();
-        if keyword.is_empty() {
-            return self.fail("a keyword");
-        }
+        let keyword = self.word(|c| c.is_ascii_lowercase(), "a keyword")?;
         let mut items = None;
         if self.eat("(") {
             self.space();
@@ -654,12 +666,7 @@ impl Parser<'_> {
     }
 
     fn zone(&mut self) -> Parsed<Zone> {
-        for (zone, name) in Zone::ALL {
-            if self.eat(name) {
-                return Ok(zone);
-            }
-        }
-        self.fail("a place such as hand or p2.score")
+        self.one_of(&ZONES, "a place such as hand or p2.score")
     }
 
     fn back(&mut self) -> Parsed<Back> {
@@ -692,26 +699,12 @@ impl Parser<'_> {
     }
 
     fn set(&mut self) -> Parsed<Set> {
-        let set = match self.peek() {
-            b'A' => Set::Artifacts,
-            b'B' => Set::Base,
-            b'C' => Set::Cities,
-            b'E' => Set::Echoes,
-            b'F' => Set::Figures,
-            b'U' => Set::Unseen,
-            _ => return self.fail("a set: A, B, C, E, F or U"),
-        };
-        self.at += 1;
-        Ok(set)
+        self.one_of(&SETS, "a set: A, B, C, E, F or U")
     }
 
     fn special(&mut self) -> Parsed<String> {
         self.expect("*", "a name such as *World")?;
-        let name = self.while_(|c| c.is_ascii_alphabetic()).to_string();
-        match name.is_empty() {
-            true => self.fail("a name"),
-            false => Ok(name),
-        }
+        self.word(|c| c.is_ascii_alphabetic(), "a name")
     }
 
     fn player(&mut self) -> Parsed<Seat> {
@@ -729,28 +722,11 @@ impl Parser<'_> {
     }
 
     fn color(&mut self) -> Parsed<Color> {
-        let color = match self.peek() {
-            b'R' => Color::Red,
-            b'Y' => Color::Yellow,
-            b'G' => Color::Green,
-            b'B' => Color::Blue,
-            b'P' => Color::Purple,
-            _ => return self.fail("a color: R, Y, G, B or P"),
-        };
-        self.at += 1;
-        Ok(color)
+        self.one_of(&COLORS, "a color: R, Y, G, B or P")
     }
 
     fn splay(&mut self) -> Option<Splay> {
-        let splay = match self.peek() {
-            b'<' => Splay::Left,
-            b'>' => Splay::Right,
-            b'^' => Splay::Up,
-            b'/' => Splay::Aslant,
-            _ => return None,
-        };
-        self.at += 1;
-        Some(splay)
+        self.one_of(&SPLAYS, "a splay").ok()
     }
 
     fn number(&mut self) -> Parsed<u32> {
@@ -771,13 +747,7 @@ impl Parser<'_> {
         }
         let mut reason = None;
         if self.space_then("(") {
-            reason = Some(match () {
-                _ if self.eat("achievements") => Reason::Achievements,
-                _ if self.eat("score") => Reason::Score,
-                _ if self.eat("effect") => Reason::Effect,
-                _ if self.eat("elimination") => Reason::Elimination,
-                _ => return self.fail("a reason"),
-            });
+            reason = Some(self.one_of(&REASONS, "a reason")?);
             self.expect(")", "\")\"")?;
         }
         Ok(GameResult {

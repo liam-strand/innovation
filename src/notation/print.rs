@@ -1,8 +1,7 @@
 //! Turns syntax trees back into text.
 
 use super::ast::*;
-use crate::cards::Color;
-use crate::state::Splay;
+use super::symbols::{COLORS, REASONS, SETS, SPLAYS, VERBS, ZONES, spelling};
 use std::fmt::{self, Display, Formatter, Result, Write};
 
 /// Writes things with a separator in between.
@@ -100,8 +99,7 @@ impl Display for Action {
         match &self.kind {
             ActionKind::Draw(draw) => write!(f, "d{draw}")?,
             ActionKind::ReplacedDraw => f.write_char('d')?,
-            ActionKind::Meld(card, None) => write!(f, "m {card}")?,
-            ActionKind::Meld(card, Some(source)) => write!(f, "m {card}{source}")?,
+            ActionKind::Meld(item) => write!(f, "m {item}")?,
             ActionKind::Achieve(item) => write!(f, "a {item}")?,
             ActionKind::Dogma(dogma) => write!(f, "x {dogma}")?,
             ActionKind::Decree(name) => write!(f, "i *{name}")?,
@@ -137,30 +135,43 @@ impl Display for Modifier {
     }
 }
 
-impl Display for Block {
-    fn fmt(&self, f: &mut Formatter) -> Result {
-        match self.label {
-            Some(Label::Effect(n)) => write!(f, "{n}:")?,
-            Some(Label::Echo) => f.write_str("e:")?,
-            None => {}
-        }
-        f.write_str(match self.kind {
+impl Block {
+    /// The part before the braces, such as 1:!p2.
+    pub fn header(&self) -> String {
+        let label = match self.label {
+            Some(Label::Effect(n)) => format!("{n}:"),
+            Some(Label::Echo) => "e:".into(),
+            None => String::new(),
+        };
+        let kind = match self.kind {
             BlockKind::Normal => "",
             BlockKind::Demand => "!",
             BlockKind::FreeDraw => "+",
-        })?;
-        write!(f, "{}", self.player)?;
+        };
+        format!("{label}{kind}{}", self.player)
+    }
+}
+
+impl Display for Block {
+    fn fmt(&self, f: &mut Formatter) -> Result {
+        f.write_str(&self.header())?;
         braces(f, &self.effects)
     }
 }
 
 impl Display for Effect {
     fn fmt(&self, f: &mut Formatter) -> Result {
-        match &self.kind {
+        write!(f, "{}", self.kind)
+    }
+}
+
+impl Display for EffectKind {
+    fn fmt(&self, f: &mut Formatter) -> Result {
+        match self {
             EffectKind::Draw(draw) => write!(f, "d{draw}"),
             EffectKind::Dig(draw) => write!(f, "u {draw}"),
             EffectKind::Cards(verb, items) => {
-                write!(f, "{} ", verb.letter())?;
+                write!(f, "{verb} ")?;
                 list(f, items, ",")
             }
             EffectKind::Transfer(items, place) => {
@@ -189,8 +200,8 @@ impl Display for Effect {
                 if let Some(player) = board {
                     write!(f, "{player}.")?;
                 }
-                let sign = splay.map_or('_', splay_sign);
-                write!(f, "{}{sign}", color_letter(*color))
+                f.write_str(spelling(&COLORS, *color))?;
+                f.write_str(splay.map_or("_", |s| spelling(&SPLAYS, s)))
             }
             EffectKind::Coin(won) => f.write_str(if *won { "n win" } else { "n lose" }),
             EffectKind::Choose(choices) => {
@@ -223,7 +234,7 @@ impl Display for Choice {
     fn fmt(&self, f: &mut Formatter) -> Result {
         match self {
             Choice::Card(card) => write!(f, "{card}"),
-            Choice::Color(color) => f.write_char(color_letter(*color)),
+            Choice::Color(color) => f.write_str(spelling(&COLORS, *color)),
             Choice::Player(player) => write!(f, "{player}"),
             Choice::Icon(icon) => write!(f, ":{icon}"),
             Choice::Number(n) => write!(f, "{n}"),
@@ -294,8 +305,7 @@ impl Display for Place {
 
 impl Display for Zone {
     fn fmt(&self, f: &mut Formatter) -> Result {
-        let name = Zone::ALL.iter().find(|(z, _)| z == self).unwrap().1;
-        f.write_str(name)
+        f.write_str(spelling(&ZONES, *self))
     }
 }
 
@@ -316,14 +326,13 @@ impl Display for CardCode {
 
 impl Display for Set {
     fn fmt(&self, f: &mut Formatter) -> Result {
-        f.write_char(match self {
-            Set::Artifacts => 'A',
-            Set::Base => 'B',
-            Set::Cities => 'C',
-            Set::Echoes => 'E',
-            Set::Figures => 'F',
-            Set::Unseen => 'U',
-        })
+        f.write_str(spelling(&SETS, *self))
+    }
+}
+
+impl Display for Verb {
+    fn fmt(&self, f: &mut Formatter) -> Result {
+        f.write_str(spelling(&VERBS, *self))
     }
 }
 
@@ -341,20 +350,9 @@ impl Display for GameResult {
             _ => list(f, &self.winners, ",")?,
         }
         match self.reason {
-            Some(reason) => write!(f, " ({reason})"),
+            Some(reason) => write!(f, " ({})", spelling(&REASONS, reason)),
             None => Ok(()),
         }
-    }
-}
-
-impl Display for Reason {
-    fn fmt(&self, f: &mut Formatter) -> Result {
-        f.write_str(match self {
-            Reason::Achievements => "achievements",
-            Reason::Score => "score",
-            Reason::Effect => "effect",
-            Reason::Elimination => "elimination",
-        })
     }
 }
 
@@ -382,9 +380,9 @@ impl Display for Position {
 
 impl Display for Pile {
     fn fmt(&self, f: &mut Formatter) -> Result {
-        f.write_char(color_letter(self.color))?;
+        f.write_str(spelling(&COLORS, self.color))?;
         if let Some(splay) = self.splay {
-            f.write_char(splay_sign(splay))?;
+            f.write_str(spelling(&SPLAYS, splay))?;
         }
         f.write_char(':')?;
         list(f, &self.cards, ",")
@@ -396,41 +394,5 @@ impl Display for Contents {
         write!(f, "{}(", self.zone)?;
         list(f, &self.things, ",")?;
         f.write_char(')')
-    }
-}
-
-impl Verb {
-    pub fn letter(self) -> char {
-        match self {
-            Verb::Meld => 'm',
-            Verb::Tuck => 't',
-            Verb::Score => 's',
-            Verb::Return => 'r',
-            Verb::Reveal => 'v',
-            Verb::Foreshadow => 'f',
-            Verb::Safeguard => 'g',
-            Verb::Junk => 'j',
-            Verb::Achieve => 'a',
-            Verb::Parley => 'y',
-        }
-    }
-}
-
-fn color_letter(color: Color) -> char {
-    match color {
-        Color::Red => 'R',
-        Color::Yellow => 'Y',
-        Color::Green => 'G',
-        Color::Blue => 'B',
-        Color::Purple => 'P',
-    }
-}
-
-fn splay_sign(splay: Splay) -> char {
-    match splay {
-        Splay::Left => '<',
-        Splay::Right => '>',
-        Splay::Up => '^',
-        Splay::Aslant => '/',
     }
 }

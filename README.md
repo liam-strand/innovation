@@ -27,12 +27,15 @@ which ends with an example.
 |---|---|
 | `src/notation/` | Reads and writes the notation, expansions included |
 | `src/cards/` | What each card says: data and effects in one place, by age |
-| `src/fx.rs` | The toolkit effects are written in |
+| `src/fx/` | The toolkit effects are written in |
 | `src/rules.rs` | Setup, turns, dogma order, sharing, winning |
 | `src/state.rs` | Where every card is and who knows what it is |
+| `src/decision.rs` | The choices players make |
+| `src/event.rs` | What happened, step by step |
 | `src/game.rs` | Plays a game one decision at a time |
 | `src/view.rs` | What one player can see; all that a bot gets |
-| `src/replay.rs` | Checks a written game against the rules |
+| `src/record.rs`, `src/position.rs` | Write games and positions down |
+| `src/replay/` | Checks a written game against the rules |
 
 Playing looks like this. A game never changes; playing gives a new one, so you
 can branch off at any point, even halfway through a card.
