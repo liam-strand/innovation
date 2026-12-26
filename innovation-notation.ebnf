@@ -11,8 +11,17 @@
  * Whitespace is explicit: S is required, S? is optional, and nothing else
  * may contain whitespace.
  *
- * Design rule: record only player choices and random reveals. Anything that
- * can be derived by replaying the rules is omitted.
+ * Design rule: record every card movement and every choice, even forced ones,
+ * in the order they happen. Leave out what isn't an event: who may share, icon
+ * counts, scores. The redundancy makes logs readable and lets a replayer catch
+ * mistakes.
+ *
+ * A log may be limited to what somebody saw. Write a card as its code if they
+ * saw the front, and as its age if they only saw the back. The View tag says
+ * whose log it is:
+ *   [View "full"]     everything that any player saw
+ *   [View "p1"]       what p1 saw
+ *   [View "public"]   what everybody saw; assumed if there is no View tag
  *
  * The grammar checks form, not legality: "2 actions a turn", "that card is in
  * your hand" and "that card exists" are jobs for a replayer.
@@ -38,8 +47,9 @@ document     ::= S? ( record | position ) S?
 
 /* ---------------- Game record ---------------- */
 
-/* Omit the result if the game is unfinished. To start from a position, give
- * it as a tag: [Position "..."]. */
+/* Omit the result if the game is unfinished. A draw above age 11 ends the game;
+ * as no card moves, only the result shows it. To start from a position, give it
+ * as a tag: [Position "..."]. */
 record       ::= ( tag S? )* ( setup S )? turn ( S ( turn | concession ) )*
                  ( S result )?
 
@@ -70,9 +80,10 @@ decree       ::= 'i' S? special                  /* the whole hand is junked */
  * actions. Omit it if the free dogma is declined and nothing else is chosen. */
 free         ::= '+' S? ( dogma ( S? triggered )? | triggered )
 
-/* Choices and reveals the action causes outside any dogma effect: promoting,
- * digging, city icons, decrees, karma, fading, the order of returned
- * artifacts. They are the acting player's unless inside an aside. */
+/* What the action causes outside any dogma effect: promoting, digging, city
+ * icons, decrees, karma, fading, the order of returned artifacts, special
+ * achievements claimed at the end of the action. It is the acting player's
+ * unless inside an aside:   m B028 {a *Monument}   d1 {p2{a *World}} */
 triggered    ::= '{' S? ( effects S? )? '}'
 
 /* ---------------- Dogma resolution ---------------- */
@@ -111,7 +122,7 @@ effect       ::= draw | meld | tuck | score | return | transfer | exchange
 aside        ::= player triggered
 
 /* Record the age actually drawn, after skipping empty ages. "=" gives the
- * card's identity where it is public, or in a full or one-sided log. */
+ * card's identity if the log's viewer saw it. "Draw and reveal" is d1; v B002 */
 draw         ::= 'd' S? hidden identity?
 dig          ::= 'u' S? hidden identity?
 identity     ::= '=' card
@@ -138,7 +149,8 @@ coin         ::= 'n' S? ( 'win' | 'lose' )
 choose       ::= 'c' S? choice ( S? ',' S? choice )*
 choice       ::= card | color | player | icon | number | 'set' S set
                | 'yes' | 'no'
-decline      ::= '-'                             /* turned down a "you may" */
+decline      ::= '-'       /* turned down a "you may"; omit it if the viewer
+                               can't tell that the player had the option */
 
 /* Escape hatch for anything without a verb:  ~keyword(items) */
 ext          ::= '~' keyword ( '(' S? ( items S? )? ')' )?
@@ -174,7 +186,9 @@ reason       ::= 'achievements' | 'score' | 'effect' | 'elimination'
 /* ---------------- Position ---------------- */
 
 /* A snapshot between actions: the player to act, everyone's cards, then the
- * shared zones. Empty piles and zones are omitted. Example:
+ * shared zones. Players are in turn order, starting with whoever went first in
+ * the game. Empty piles and zones are omitted; special achievements that aren't
+ * mentioned are available, and all other cards are in their decks. Example:
  *   5.p2/1 p1 [R:B004 B>:B014,B003] hand(1,B020) score(3,3)
  *          p2 [Y^:B018,B009] achievements(1,*World)
  *          shared available(2,3,4,5,6,7,8,9,10) */
@@ -209,11 +223,17 @@ comment      ::= '%' [^\r\n]* [\r\n]              /* runs to end of line */
 
 [Players "Ann, Bob"]
 [Sets "Base"]
-0. p1 m B012, p2 m B001                       % Writing, Archery
-1.p2 d1                                       % one action on the first turn
-1.p1 x B012 1:p1{d2} | d1
-2.p2 x B001 1:!p1{d1; > 2 p2.hand} 2:p2{j 1} | m B020
-2.p1 m B009 | d1                              % The Wheel: p1 can now share
-3.p2 x B001 2:p1{j 2} 2:p2{} +p2{d2} | x B020 1:p2{r 1,2; d2; s 2; d2; s 2}
+[View "full"]
+0. p1 m B012 (B009), p2 m B001 (B010)         % Writing, Archery
+1.p2 d1=B004                                  % one action on the first turn
+1.p1 x B012 1:p1{d2=B020} | d1=B007
+2.p2 x B001 1:!p1{d1=B015; > B020 p2.hand} 2:p2{j 1} | m B004
+2.p1 m B009 | d1=B011                         % The Wheel: p1 can now share
+3.p2 x B001 2:p1{j 2} +p2{d1=B002} | x B004 1:p2{r B020; d3=B026; s B026}
+
+ * In p1's log the last turn is this. p1 knows that p2 returned Currency, having
+ * just had to hand it over, but not what p2 drew:
+
+3.p2 x B001 2:p1{j 2} +p2{d1} | x B004 1:p2{r B020; d3; s 3}
 
 */
